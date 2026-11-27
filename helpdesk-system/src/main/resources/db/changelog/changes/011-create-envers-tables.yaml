@@ -1,0 +1,132 @@
+databaseChangeLog:
+  - changeSet:
+      id: 011-create-revinfo-table
+      author: lop223
+      changes:
+        - createTable:
+            tableName: revinfo
+            columns:
+              - column:
+                  name: rev
+                  type: INTEGER
+                  autoIncrement: true
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+              - column:
+                  name: revtstmp
+                  type: BIGINT
+                  constraints:
+                    nullable: false
+              - column:
+                  name: username
+                  type: VARCHAR(100)
+                  constraints:
+                    nullable: false
+
+  - changeSet:
+      id: 011-create-category-aud-table
+      author: lop223
+      changes:
+        - createTable:
+            tableName: category_aud
+            columns:
+              - column:
+                  name: id
+                  type: BIGINT
+                  constraints:
+                    nullable: false
+              - column:
+                  name: rev
+                  type: INTEGER
+                  constraints:
+                    nullable: false
+              - column:
+                  name: revtype
+                  type: SMALLINT
+              - column:
+                  name: name
+                  type: VARCHAR(100)
+              - column:
+                  name: description
+                  type: VARCHAR(500)
+              - column:
+                  name: created_at
+                  type: TIMESTAMP
+              - column:
+                  name: created_by
+                  type: VARCHAR(100)
+              - column:
+                  name: updated_by
+                  type: VARCHAR(100)
+        - addPrimaryKey:
+            tableName: category_aud
+            columnNames: id, rev
+            constraintName: pk_category_aud
+        - addForeignKeyConstraint:
+            baseTableName: category_aud
+            baseColumnNames: rev
+            referencedTableName: revinfo
+            referencedColumnNames: rev
+            constraintName: fk_category_aud_revinfo
+
+  - changeSet:
+      id: 011-create-ticket-aud-table
+      author: lop223
+      changes:
+        - createTable:
+            tableName: ticket_aud
+            columns:
+              - column:
+                  name: id
+                  type: BIGINT
+                  constraints:
+                    nullable: false
+              - column:
+                  name: rev
+                  type: INTEGER
+                  constraints:
+                    nullable: false
+              - column:
+                  name: revtype
+                  type: SMALLINT
+              - column:
+                  name: title
+                  type: VARCHAR(200)
+              - column:
+                  name: description
+                  type: VARCHAR(2000)
+              - column:
+                  name: status
+                  type: VARCHAR(20)
+              - column:
+                  name: priority
+                  type: VARCHAR(20)
+              - column:
+                  name: category_id
+                  type: BIGINT
+              - column:
+                  name: created_by_id
+                  type: BIGINT
+              - column:
+                  name: assigned_to_id
+                  type: BIGINT
+              - column:
+                  name: created_at
+                  type: TIMESTAMP
+              - column:
+                  name: created_by
+                  type: VARCHAR(100)
+              - column:
+                  name: updated_by
+                  type: VARCHAR(100)
+        - addPrimaryKey:
+            tableName: ticket_aud
+            columnNames: id, rev
+            constraintName: pk_ticket_aud
+        - addForeignKeyConstraint:
+            baseTableName: ticket_aud
+            baseColumnNames: rev
+            referencedTableName: revinfo
+            referencedColumnNames: rev
+            constraintName: fk_ticket_aud_revinfo

@@ -2,6 +2,8 @@ package net.lop223.userservice.entity;
 
 import jakarta.persistence.*;
 import net.lop223.userservice.utils.enums.Role;
+import org.hibernate.envers.Audited;
+import org.hibernate.envers.NotAudited;
 import org.springframework.data.annotation.CreatedBy;
 import org.springframework.data.annotation.CreatedDate;
 import org.springframework.data.annotation.LastModifiedBy;
@@ -12,6 +14,7 @@ import java.time.LocalDateTime;
 
 @Entity
 @Table(name = "app_user")
+@Audited
 @EntityListeners(AuditingEntityListener.class)
 public class AppUser {
 
@@ -40,6 +43,7 @@ public class AppUser {
     @Column(name = "created_by", nullable = false, updatable = false, length = 100)
     private String createdBy;
 
+    @NotAudited
     @LastModifiedDate
     @Column(name = "updated_at", nullable = false)
     private LocalDateTime updatedAt;

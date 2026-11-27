@@ -60,6 +60,12 @@
             <version>1.68.1</version> <!-- або ваша версія gRPC -->
             <scope>test</scope>
         </dependency>
+
+        <!-- Hibernate Envers -->
+        <dependency>
+            <groupId>org.hibernate.orm</groupId>
+            <artifactId>hibernate-envers</artifactId>
+        </dependency>
     </dependencies>
 
     <build>

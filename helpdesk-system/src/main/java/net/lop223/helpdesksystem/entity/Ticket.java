@@ -5,11 +5,13 @@ import lombok.*;
 import lombok.experimental.SuperBuilder;
 import net.lop223.helpdesksystem.utils.enums.TicketPriority;
 import net.lop223.helpdesksystem.utils.enums.TicketStatus;
+import org.hibernate.envers.Audited;
 
 import java.time.LocalDateTime;
 
 @Entity
 @Table(name = "ticket")
+@Audited
 @Getter
 @Setter
 @NoArgsConstructor

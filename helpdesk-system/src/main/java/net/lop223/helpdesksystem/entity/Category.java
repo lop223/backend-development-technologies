@@ -3,9 +3,11 @@ package net.lop223.helpdesksystem.entity;
 import jakarta.persistence.*;
 import lombok.*;
 import lombok.experimental.SuperBuilder;
+import org.hibernate.envers.Audited;
 
 @Entity
 @Table(name = "category")
+@Audited
 @Getter
 @Setter
 @NoArgsConstructor
