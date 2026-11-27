@@ -49,6 +49,9 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.GET, "/api/categories/*/history").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.GET, "/api/tickets/*/history").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.GET, "/api/reports/tickets/admin-pdf").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.GET, "/api/reports/tickets/csv").hasRole("ADMIN")
+                        .requestMatchers("/api/reports/**").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/categories/**").authenticated()
                         .requestMatchers(HttpMethod.POST, "/api/categories/**").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.PUT, "/api/categories/**").hasRole("ADMIN")
