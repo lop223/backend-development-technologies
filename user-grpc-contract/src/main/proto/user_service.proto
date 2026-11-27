@@ -1,0 +1,33 @@
+syntax = "proto3";
+
+package net.lop223.usercontract.grpc;
+
+option java_multiple_files = true;
+option java_package = "net.lop223.usercontract.grpc";
+option java_outer_classname = "UserServiceProto";
+
+service UserLookupGrpcService {
+  rpc GetAllUsers (GetAllUsersRequest) returns (GetAllUsersResponse);
+  rpc GetUserById (GetUserByIdRequest) returns (UserMessage);
+  rpc GetUserByUsername (GetUserByUsernameRequest) returns (UserMessage);
+}
+
+message GetAllUsersRequest {
+}
+
+message GetAllUsersResponse {
+  repeated UserMessage users = 1;
+}
+
+message GetUserByIdRequest {
+  int64 id = 1;
+}
+
+message GetUserByUsernameRequest {
+  string username = 1;
+}
+
+message UserMessage {
+  int64 id = 1;
+  string username = 2;
+}
