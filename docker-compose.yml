@@ -168,6 +168,7 @@ services:
       KEYCLOAK_TOKEN_URI: http://keycloak:8080/realms/helpdesk-realm/protocol/openid-connect/token
       KEYCLOAK_USER_INFO_URI: http://keycloak:8080/realms/helpdesk-realm/protocol/openid-connect/userinfo
       APP_INSTANCE_ID: helpdesk-system-1
+      APP_REPORTING_STORAGE_DIR: /app/reports
     ports:
       - "127.0.0.1:8081:8081"
     depends_on:
@@ -232,3 +233,4 @@ volumes:
   keycloak_local_data:
   rabbitmq_data:
   notification_pg_data:
+  helpdesk_reports_data:

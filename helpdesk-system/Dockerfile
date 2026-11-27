@@ -8,6 +8,7 @@ FROM eclipse-temurin:21-jre
 WORKDIR /app
 
 COPY --from=build /workspace/helpdesk-system/target/helpdesk-system-0.0.1-SNAPSHOT.jar app.jar
+RUN mkdir -p /app/reports && chown -R 10001:10001 /app/reports
 
 USER 10001:10001
 EXPOSE 8081

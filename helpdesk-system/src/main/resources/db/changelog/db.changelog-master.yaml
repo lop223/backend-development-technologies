@@ -25,3 +25,5 @@ databaseChangeLog:
       file: db/changelog/changes/012-add-audit-columns-to-envers-tables.yaml
   - include:
       file: db/changelog/changes/013-create-db-trigger-versioning.sql
+  - include:
+      file: db/changelog/changes/014-create-generated-pdf-report-table.yaml
