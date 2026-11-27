@@ -9,7 +9,6 @@ import net.lop223.helpdesksystem.mapper.TicketMapper;
 import net.lop223.helpdesksystem.repository.CategoryRepository;
 import net.lop223.helpdesksystem.repository.TicketRepository;
 import net.lop223.helpdesksystem.messaging.TicketEventPublisher;
-import net.lop223.helpdesksystem.service.userclient.UserServiceClient;
 import net.lop223.helpdesksystem.utils.enums.TicketPriority;
 import net.lop223.helpdesksystem.utils.enums.TicketStatus;
 import net.lop223.helpdesksystem.utils.exception.ResourceNotFoundException;

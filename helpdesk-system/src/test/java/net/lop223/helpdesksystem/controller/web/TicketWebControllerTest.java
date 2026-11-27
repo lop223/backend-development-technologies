@@ -6,7 +6,6 @@ import net.lop223.helpdesksystem.dto.response.CategoryResponse;
 import net.lop223.helpdesksystem.dto.response.TicketResponse;
 import net.lop223.helpdesksystem.service.CategoryService;
 import net.lop223.helpdesksystem.service.TicketService;
-import net.lop223.helpdesksystem.service.userclient.UserServiceClient;
 import net.lop223.helpdesksystem.utils.enums.TicketStatus;
 import net.lop223.helpdesksystem.utils.exception.ResourceNotFoundException;
 import org.junit.jupiter.api.DisplayName;

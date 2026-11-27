@@ -2,7 +2,6 @@ package net.lop223.helpdesksystem.utils.aspect;
 
 import net.lop223.helpdesksystem.utils.annotation.AuditAction;
 import net.lop223.helpdesksystem.service.AuditLogService;
-import net.lop223.helpdesksystem.service.userclient.UserServiceClient;
 import org.aspectj.lang.JoinPoint;
 import org.aspectj.lang.Signature;
 import org.junit.jupiter.api.DisplayName;

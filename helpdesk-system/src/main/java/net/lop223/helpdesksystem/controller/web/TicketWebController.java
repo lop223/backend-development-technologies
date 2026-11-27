@@ -6,7 +6,7 @@ import net.lop223.helpdesksystem.dto.request.TicketStatusUpdateRequest;
 import net.lop223.helpdesksystem.dto.response.TicketResponse;
 import net.lop223.helpdesksystem.service.CategoryService;
 import net.lop223.helpdesksystem.service.TicketService;
-import net.lop223.helpdesksystem.service.userclient.UserServiceClient;
+import net.lop223.helpdesksystem.service.userclient.port.UsersDirectoryLookup;
 import net.lop223.helpdesksystem.utils.annotation.CurrentUsername;
 import net.lop223.helpdesksystem.utils.enums.TicketStatus;
 import org.springframework.stereotype.Controller;
@@ -20,7 +20,7 @@ public class TicketWebController {
 
     private final TicketService ticketService;
     private final CategoryService categoryService;
-    private final UserServiceClient userServiceClient;
+    private final UsersDirectoryLookup usersDirectoryLookup;
 
     @GetMapping
     public String list(Model model) {
@@ -79,7 +79,7 @@ public class TicketWebController {
     private void populateForm(Model model, TicketRequest ticketRequest, String formAction, String formTitle) {
         model.addAttribute("ticketRequest", ticketRequest);
         model.addAttribute("categories", categoryService.getAll());
-        model.addAttribute("users", userServiceClient.getAll());
+        model.addAttribute("users", usersDirectoryLookup.getAll());
         model.addAttribute("formAction", formAction);
         model.addAttribute("formTitle", formTitle);
     }

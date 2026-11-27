@@ -12,10 +12,11 @@ import net.lop223.helpdesksystem.mapper.TicketMapper;
 import net.lop223.helpdesksystem.repository.CategoryRepository;
 import net.lop223.helpdesksystem.repository.TicketRepository;
 import net.lop223.helpdesksystem.service.TicketService;
-import net.lop223.helpdesksystem.service.async.TicketAsyncCoordinatorService;
 import net.lop223.helpdesksystem.messaging.TicketEvent;
 import net.lop223.helpdesksystem.messaging.TicketEventPublisher;
-import net.lop223.helpdesksystem.service.userclient.UserServiceClient;
+import net.lop223.helpdesksystem.service.userclient.UserReference;
+import net.lop223.helpdesksystem.service.userclient.port.UserByIdLookup;
+import net.lop223.helpdesksystem.service.userclient.port.UserByUsernameLookup;
 import net.lop223.helpdesksystem.utils.annotation.MaskSensitiveData;
 import net.lop223.helpdesksystem.utils.exception.ResourceNotFoundException;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -33,7 +34,8 @@ public class TicketServiceImpl implements TicketService {
 
     private final TicketRepository ticketRepository;
     private final CategoryRepository categoryRepository;
-    private final UserServiceClient userServiceClient;
+    private final UserByIdLookup userByIdLookup;
+    private final UserByUsernameLookup userByUsernameLookup;
     private final TicketMapper ticketMapper;
     private final TicketEventPublisher ticketEventPublisher;
 
@@ -63,8 +65,7 @@ public class TicketServiceImpl implements TicketService {
     @Override
     public TicketResponse create(TicketRequest request, String creatorUsername) {
         Category category = findCategoryById(request.getCategoryId());
-        UserServiceClient.UserReference creator =
-                userServiceClient.getByUsername(creatorUsername);
+        UserReference creator = userByUsernameLookup.getByUsername(creatorUsername);
 
         Ticket ticket = new Ticket();
         ticket.setTitle(request.getTitle());
@@ -74,8 +75,7 @@ public class TicketServiceImpl implements TicketService {
         ticket.setCreatedById(creator.id());
 
         if (request.getAssignedToId() != null) {
-            UserServiceClient.UserReference assignee =
-                    userServiceClient.getById(request.getAssignedToId());
+            UserReference assignee = userByIdLookup.getById(request.getAssignedToId());
             ticket.setAssignedToId(assignee.id());
         }
 
@@ -104,8 +104,7 @@ public class TicketServiceImpl implements TicketService {
         if (request.getAssignedToId() == null) {
             ticket.setAssignedToId(null);
         } else {
-            UserServiceClient.UserReference assignee =
-                    userServiceClient.getById(request.getAssignedToId());
+            UserReference assignee = userByIdLookup.getById(request.getAssignedToId());
             ticket.setAssignedToId(assignee.id());
         }
 
@@ -163,13 +162,11 @@ public class TicketServiceImpl implements TicketService {
     private TicketResponse toResponse(Ticket ticket) {
         TicketResponse response = ticketMapper.toResponse(ticket);
 
-        UserServiceClient.UserReference creator =
-                userServiceClient.getById(ticket.getCreatedById());
+        UserReference creator = userByIdLookup.getById(ticket.getCreatedById());
         response.setCreatedByUsername(creator.username());
 
         if (ticket.getAssignedToId() != null) {
-            UserServiceClient.UserReference assignee =
-                    userServiceClient.getById(ticket.getAssignedToId());
+            UserReference assignee = userByIdLookup.getById(ticket.getAssignedToId());
             response.setAssignedToUsername(assignee.username());
         }
 
