@@ -54,6 +54,11 @@ spring:
       initialize-schema: never
       enabled: false
 
+  servlet:
+    multipart:
+      max-file-size: 20MB
+      max-request-size: 20MB
+
   quartz:
     job-store-type: jdbc
     jdbc:
