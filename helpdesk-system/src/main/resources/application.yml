@@ -145,6 +145,12 @@ app:
     category-import:
       chunk-size: ${CATEGORY_IMPORT_CHUNK_SIZE:5}
       skip-limit: ${CATEGORY_IMPORT_SKIP_LIMIT:10}
-      .storage-dir=${CATEGORY_IMPORT_STORAGE_DIR:${java:
-        io:
-          tmpdir}/helpdesk-imports}:
+      storage-dir: ${CATEGORY_IMPORT_STORAGE_DIR:${java.io.tmpdir}/helpdesk-imports}
+
+  reporting:
+    time-zone: ${APP_REPORTING_TIME_ZONE:Europe/Kyiv}
+    regular-font-path: ${APP_REPORTING_REGULAR_FONT:classpath:fonts/NotoSans-Regular.ttf}
+    bold-font-path: ${APP_REPORTING_BOLD_FONT:classpath:fonts/NotoSans-Bold.ttf}
+    admin-pdf-max-records: ${APP_REPORTING_ADMIN_PDF_MAX_RECORDS:100}
+    csv-batch-size: ${APP_REPORTING_CSV_BATCH_SIZE:500}
+    storage-dir: ${APP_REPORTING_STORAGE_DIR:${java.io.tmpdir}/helpdesk-reports}

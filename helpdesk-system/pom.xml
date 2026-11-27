@@ -16,6 +16,8 @@
     <description>Semester project: Helpdesk / Ticket Management System</description>
 
     <properties>
+        <freemarker.version>2.3.35</freemarker.version>
+        <openhtmltopdf.version>1.1.117</openhtmltopdf.version>
     </properties>
 
     <dependencies>
@@ -169,6 +171,23 @@
             <groupId>org.springframework.batch</groupId>
             <artifactId>spring-batch-test</artifactId>
             <scope>test</scope>
+        </dependency>
+
+        <!-- Reporting: FreeMarker + OpenHTMLtoPDF (PDFBox 3) -->
+        <dependency>
+            <groupId>org.freemarker</groupId>
+            <artifactId>freemarker</artifactId>
+            <version>${freemarker.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.github.openhtmltopdf</groupId>
+            <artifactId>openhtmltopdf-pdfbox</artifactId>
+            <version>${openhtmltopdf.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.github.openhtmltopdf</groupId>
+            <artifactId>openhtmltopdf-slf4j</artifactId>
+            <version>${openhtmltopdf.version}</version>
         </dependency>
     </dependencies>
 
