@@ -1,0 +1,130 @@
+spring:
+  application:
+    name: helpdesk-system
+
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5433/helpdesk_db}
+    username: ${SPRING_DATASOURCE_USERNAME:helpdesk_user}
+    password: ${SPRING_DATASOURCE_PASSWORD:helpdesk_pass}
+    driver-class-name: org.postgresql.Driver
+
+  jpa:
+    # ddl-auto НЕ використовуємо - схемою керує Liquibase
+    hibernate:
+      ddl-auto: validate
+    show-sql: true
+    properties:
+      hibernate:
+        format_sql: true
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+
+  liquibase:
+    change-log: classpath:db/changelog/db.changelog-master.yaml
+    enabled: true
+
+  thymeleaf:
+    cache: false
+
+  security:
+    oauth2:
+      client:
+        registration:
+          keycloak:
+            client-id: helpdesk-ui-client
+            client-authentication-method: none
+            authorization-grant-type: authorization_code
+            scope: openid,profile,email
+            redirect-uri: "{baseUrl}/login/oauth2/code/{registrationId}"
+        provider:
+          keycloak:
+            user-name-attribute: preferred_username
+            authorization-uri: ${KEYCLOAK_AUTHORIZATION_URI:http://localhost:8080/realms/helpdesk-realm/protocol/openid-connect/auth}
+            token-uri: ${KEYCLOAK_TOKEN_URI:http://localhost:8080/realms/helpdesk-realm/protocol/openid-connect/token}
+            user-info-uri: ${KEYCLOAK_USER_INFO_URI:http://localhost:8080/realms/helpdesk-realm/protocol/openid-connect/userinfo}
+            jwk-set-uri: ${KEYCLOAK_JWK_SET_URI:http://localhost:8080/realms/helpdesk-realm/protocol/openid-connect/certs}
+      resourceserver:
+        jwt:
+          issuer-uri: ${KEYCLOAK_ISSUER_URI:http://localhost:8080/realms/helpdesk-realm}
+          jwk-set-uri: ${KEYCLOAK_JWK_SET_URI:http://localhost:8080/realms/helpdesk-realm/protocol/openid-connect/certs}
+
+  quartz:
+    job-store-type: jdbc
+    jdbc:
+      initialize-schema: never
+    overwrite-existing-jobs: true
+    properties:
+      org:
+        quartz:
+          scheduler:
+            instanceName: HelpdeskScheduler
+            instanceId: AUTO
+          jobStore:
+            driverDelegateClass: org.quartz.impl.jdbcjobstore.PostgreSQLDelegate
+            tablePrefix: QRTZ_
+
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME:helpdesk}
+    password: ${RABBITMQ_PASSWORD:helpdesk}
+    publisher-confirm-type: correlated
+    publisher-returns: true
+
+server:
+  port: ${SERVER_PORT:8081}
+
+logging:
+  level:
+    org.springframework.security: DEBUG
+    liquibase: INFO
+
+services:
+  notification:
+    base-url: ${NOTIFICATION_SERVICE_URL:http://localhost:8083}
+    api-token: ${NOTIFICATION_API_TOKEN:}
+
+  user:
+    base-url: ${USER_SERVICE_URL:http://localhost:8082}
+    api-token: ${USER_SERVICE_API_TOKEN:}
+    transport: ${USER_SERVICE_TRANSPORT:http}
+    http:
+      connect-timeout: ${USER_SERVICE_HTTP_CONNECT_TIMEOUT:2s}
+      read-timeout: ${USER_SERVICE_HTTP_READ_TIMEOUT:4s}
+    grpc:
+      host: ${USER_SERVICE_GRPC_HOST:localhost}
+      port: ${USER_SERVICE_GRPC_PORT:9092}
+      deadline: ${USER_SERVICE_GRPC_DEADLINE:3s}
+
+resilience4j:
+  circuitbreaker:
+    circuit-breaker-aspect-order: 1
+    instances:
+      userService:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 6
+        minimum-number-of-calls: 4
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 15s
+        permitted-number-of-calls-in-half-open-state: 2
+        automatic-transition-from-open-to-half-open-enabled: true
+        record-exceptions:
+          - net.lop223.helpdesksystem.utils.exception.RemoteServiceUnavailableException
+        ignore-exceptions:
+          - net.lop223.helpdesksystem.utils.exception.ResourceNotFoundException
+
+  retry:
+    retry-aspect-order: 2
+    instances:
+      userService:
+        max-attempts: 3
+        wait-duration: 500ms
+        retry-exceptions:
+          - net.lop223.helpdesksystem.utils.exception.RemoteServiceUnavailableException
+        ignore-exceptions:
+          - net.lop223.helpdesksystem.utils.exception.ResourceNotFoundException
+
+app:
+  scheduling:
+    heartbeat-fixed-delay: ${APP_SCHEDULING_HEARTBEAT_DELAY:PT15S}
+    lock-at-most-for: ${APP_SCHEDULING_LOCK_AT_MOST:PT30S}
+    lock-at-least-for: ${APP_SCHEDULING_LOCK_AT_LEAST:PT10S}
