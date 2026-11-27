@@ -1,0 +1,223 @@
+@page {
+    size: A4 portrait;
+    margin: 15mm 14mm 18mm 14mm;
+    @bottom-left {
+        content: "Helpdesk System • Звітна підсистема";
+        font-family: "Noto Sans", sans-serif;
+        font-size: 8pt;
+        color: #64748b;
+    }
+    @bottom-right {
+        content: "Сторінка " counter(page) " з " counter(pages);
+        font-family: "Noto Sans", sans-serif;
+        font-size: 8pt;
+        color: #64748b;
+    }
+}
+
+* {
+    box-sizing: border-box;
+}
+
+body {
+    font-family: "Noto Sans", sans-serif;
+    font-size: 9.5pt;
+    line-height: 1.45;
+    color: #1e293b;
+    margin: 0;
+    padding: 0;
+}
+
+.doc-header {
+    border-bottom: 2px solid #1d4ed8;
+    padding-bottom: 10px;
+    margin-bottom: 14px;
+}
+
+.header-table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+.header-table td {
+    vertical-align: top;
+}
+
+.brand-title {
+    font-size: 15pt;
+    font-weight: bold;
+    color: #1d4ed8;
+    margin: 0 0 2px 0;
+}
+
+.brand-subtitle {
+    font-size: 8.5pt;
+    color: #475569;
+    margin: 0;
+}
+
+.doc-meta {
+    text-align: right;
+    font-size: 8.5pt;
+    color: #334155;
+}
+
+.doc-number {
+    font-size: 11pt;
+    font-weight: bold;
+    color: #0f172a;
+}
+
+.section-title {
+    font-size: 10.5pt;
+    font-weight: bold;
+    color: #0f172a;
+    margin: 14px 0 6px 0;
+    padding-bottom: 3px;
+    border-bottom: 1px solid #cbd5e1;
+}
+
+.info-grid {
+    width: 100%;
+    border-collapse: collapse;
+    margin-bottom: 12px;
+}
+
+.info-grid td {
+    padding: 5px 8px;
+    border: 1px solid #e2e8f0;
+    font-size: 9pt;
+    vertical-align: top;
+}
+
+.info-label {
+    width: 24%;
+    background-color: #f8fafc;
+    font-weight: bold;
+    color: #334155;
+}
+
+.info-value {
+    width: 26%;
+    color: #0f172a;
+}
+
+.description-box {
+    background-color: #f8fafc;
+    border: 1px solid #e2e8f0;
+    padding: 8px 10px;
+    margin-bottom: 12px;
+    font-size: 9pt;
+}
+
+table.data-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 6px;
+}
+
+table.data-table thead {
+    display: table-header-group;
+}
+
+table.data-table tr {
+    page-break-inside: avoid;
+    break-inside: avoid;
+}
+
+table.data-table th {
+    background-color: #1e3a8a;
+    color: #ffffff;
+    font-weight: bold;
+    font-size: 8.5pt;
+    text-align: left;
+    padding: 6px 7px;
+    border: 1px solid #1e3a8a;
+}
+
+table.data-table td {
+    padding: 6px 7px;
+    border: 1px solid #cbd5e1;
+    font-size: 8.5pt;
+    vertical-align: top;
+}
+
+table.data-table tbody tr:nth-child(even) {
+    background-color: #f8fafc;
+}
+
+.text-right {
+    text-align: right;
+}
+
+.text-center {
+    text-align: center;
+}
+
+.summary-wrapper {
+    width: 100%;
+    margin-top: 12px;
+}
+
+.summary-table {
+    width: 52%;
+    margin-left: auto;
+    border-collapse: collapse;
+}
+
+.summary-table td {
+    padding: 6px 9px;
+    border: 1px solid #cbd5e1;
+    font-size: 9pt;
+}
+
+.summary-label {
+    background-color: #f8fafc;
+    font-weight: bold;
+    color: #334155;
+}
+
+.summary-total td {
+    background-color: #eff6ff;
+    font-weight: bold;
+    font-size: 10pt;
+    color: #1e3a8a;
+    border-top: 2px solid #1d4ed8;
+}
+
+.kpi-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-bottom: 10px;
+}
+
+.kpi-table td {
+    border: 1px solid #cbd5e1;
+    background-color: #f8fafc;
+    padding: 6px 8px;
+    text-align: center;
+    font-size: 8.5pt;
+}
+
+.kpi-value {
+    display: block;
+    font-size: 12pt;
+    font-weight: bold;
+    color: #1d4ed8;
+}
+
+.footer-note {
+    margin-top: 16px;
+    padding-top: 8px;
+    border-top: 1px dashed #cbd5e1;
+    font-size: 8pt;
+    color: #64748b;
+}
+
+.uuid-badge {
+    font-size: 8pt;
+    color: #334155;
+    background-color: #f1f5f9;
+    padding: 2px 6px;
+    border: 1px solid #cbd5e1;
+}
