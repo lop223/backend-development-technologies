@@ -45,7 +45,10 @@ public class AsyncConfig implements AsyncConfigurer
 package net.lop223.helpdesksystem.config;
 
 import lombok.RequiredArgsConstructor;
+import net.lop223.helpdesksystem.utils.idempotency.IdempotencyFilter;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.annotation.Order;
@@ -65,6 +68,7 @@ import org.springframework.security.oauth2.core.user.OAuth2UserAuthority;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.access.intercept.AuthorizationFilter;
 import org.springframework.security.web.authentication.logout.LogoutSuccessHandler;
 
 import java.util.*;
@@ -76,6 +80,7 @@ import java.util.stream.Collectors;
 public class SecurityConfig {
 
     private final ClientRegistrationRepository clientRegistrationRepository;
+    private final ObjectProvider<IdempotencyFilter> idempotencyFilterProvider;
 
     @Value("${app.base-url:http://localhost:8081}")
     private String baseUrl;
@@ -102,7 +107,22 @@ public class SecurityConfig {
                 .sessionManagement(session -> session
                         .sessionCreationPolicy(SessionCreationPolicy.STATELESS)
                 );
-        return http.build();
+                IdempotencyFilter idempotencyFilter = idempotencyFilterProvider.getIfAvailable();
+                if (idempotencyFilter != null) {
+                    http.addFilterAfter(idempotencyFilter, AuthorizationFilter.class);
+                }
+
+                return http.build();
+    }
+
+    @Bean
+    public FilterRegistrationBean<IdempotencyFilter> idempotencyFilterRegistration(
+            IdempotencyFilter idempotencyFilter
+    ) {
+        FilterRegistrationBean<IdempotencyFilter> registration =
+                new FilterRegistrationBean<>(idempotencyFilter);
+        registration.setEnabled(false);
+        return registration;
     }
 
     @Bean
@@ -201,6 +221,35 @@ public class SecurityConfig {
             }
         }
         return result;
+    }
+}
+
+=== FILE: .\helpdesk-system\src\main\java\net\lop223\helpdesksystem\config\ShedLockConfig.java ===
+package net.lop223.helpdesksystem.config;
+
+import net.javacrumbs.shedlock.core.LockProvider;
+import net.javacrumbs.shedlock.provider.jdbctemplate.JdbcTemplateLockProvider;
+import net.javacrumbs.shedlock.spring.annotation.EnableSchedulerLock;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.EnableScheduling;
+
+import javax.sql.DataSource;
+
+@Configuration
+@EnableScheduling
+@EnableSchedulerLock(defaultLockAtMostFor = "${app.scheduling.lock-at-most-for:PT30S}")
+public class ShedLockConfig {
+
+    @Bean
+    public LockProvider lockProvider(DataSource dataSource) {
+        return new JdbcTemplateLockProvider(
+                JdbcTemplateLockProvider.Configuration.builder()
+                        .withJdbcTemplate(new JdbcTemplate(dataSource))
+                        .usingDbTime()
+                        .build()
+        );
     }
 }
 
@@ -640,6 +689,57 @@ public class Category {
 }
 
 
+=== FILE: .\helpdesk-system\src\main\java\net\lop223\helpdesksystem\entity\IdempotencyRecord.java ===
+package net.lop223.helpdesksystem.entity;
+
+import jakarta.persistence.*;
+import lombok.*;
+
+import java.time.LocalDateTime;
+
+@Entity
+@Table(
+        name = "idempotency_record",
+        uniqueConstraints = @UniqueConstraint(
+                name = "uq_idempotency_username_key",
+                columnNames = {"username", "idempotency_key"}
+        )
+)
+@Getter
+@Setter
+@NoArgsConstructor
+@AllArgsConstructor
+@Builder
+public class IdempotencyRecord {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @Column(name = "username", nullable = false, length = 100)
+    private String username;
+
+    @Column(name = "idempotency_key", nullable = false, length = 255)
+    private String idempotencyKey;
+
+    @Column(name = "http_status", nullable = false)
+    private Integer httpStatus;
+
+    @Column(name = "content_type", nullable = false, length = 100)
+    private String contentType;
+
+    @Column(name = "response_body", nullable = false, columnDefinition = "TEXT")
+    private String responseBody;
+
+    @Column(name = "created_at", nullable = false, updatable = false)
+    private LocalDateTime createdAt;
+
+    @PrePersist
+    protected void onCreate() {
+        this.createdAt = LocalDateTime.now();
+    }
+}
+
 === FILE: .\helpdesk-system\src\main\java\net\lop223\helpdesksystem\entity\Ticket.java ===
 package net.lop223.helpdesksystem.entity;
 
@@ -850,6 +950,20 @@ public interface CategoryRepository extends JpaRepository<Category, Long> {
     boolean existsByName(String name);
 }
 
+
+=== FILE: .\helpdesk-system\src\main\java\net\lop223\helpdesksystem\repository\IdempotencyRecordRepository.java ===
+package net.lop223.helpdesksystem.repository;
+
+import net.lop223.helpdesksystem.entity.IdempotencyRecord;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.stereotype.Repository;
+
+import java.util.Optional;
+
+@Repository
+public interface IdempotencyRecordRepository extends JpaRepository<IdempotencyRecord, Long> {
+    Optional<IdempotencyRecord> findByUsernameAndIdempotencyKey(String username, String idempotencyKey);
+}
 
 === FILE: .\helpdesk-system\src\main\java\net\lop223\helpdesksystem\repository\TicketRepository.java ===
 package net.lop223.helpdesksystem.repository;
@@ -1064,6 +1178,48 @@ public class QuartzJobsConfig {
     }
 }
 
+
+=== FILE: .\helpdesk-system\src\main\java\net\lop223\helpdesksystem\scheduler\TicketPulseScheduledTask.java ===
+package net.lop223.helpdesksystem.scheduler;
+
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import net.javacrumbs.shedlock.core.LockAssert;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
+import net.lop223.helpdesksystem.repository.TicketRepository;
+import net.lop223.helpdesksystem.utils.enums.TicketStatus;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+@Slf4j
+@Component
+@RequiredArgsConstructor
+public class TicketPulseScheduledTask {
+
+    private final TicketRepository ticketRepository;
+
+    @Value("${app.instance-id:${HOSTNAME:local}:${server.port:8081}}")
+    private String instanceId;
+
+    @Scheduled(fixedRateString = "${app.scheduling.heartbeat-fixed-delay:PT15S}")
+    @SchedulerLock(
+            name = "ticketPulseScheduledTask",
+            lockAtMostFor = "${app.scheduling.lock-at-most-for:PT30S}",
+            lockAtLeastFor = "${app.scheduling.lock-at-least-for:PT10S}"
+    )
+    public void logActiveTicketsPulse() {
+        LockAssert.assertLocked();
+        long newTickets = ticketRepository.countByStatus(TicketStatus.NEW);
+        long inProgressTickets = ticketRepository.countByStatus(TicketStatus.IN_PROGRESS);
+        log.info(
+                "[ShedLock] Instance '{}' checked active tickets: NEW={}, IN_PROGRESS={}",
+                instanceId,
+                newTickets,
+                inProgressTickets
+        );
+    }
+}
 
 === FILE: .\helpdesk-system\src\main\java\net\lop223\helpdesksystem\service\async\client\NotificationServiceClient.java ===
 package net.lop223.helpdesksystem.service.async.client;
@@ -1367,6 +1523,65 @@ public class CategoryServiceImpl implements CategoryService
     }
 }
 
+
+=== FILE: .\helpdesk-system\src\main\java\net\lop223\helpdesksystem\service\impl\IdempotencyServiceImpl.java ===
+package net.lop223.helpdesksystem.service.impl;
+
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import net.lop223.helpdesksystem.entity.IdempotencyRecord;
+import net.lop223.helpdesksystem.repository.IdempotencyRecordRepository;
+import net.lop223.helpdesksystem.service.IdempotencyService;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.Optional;
+
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class IdempotencyServiceImpl implements IdempotencyService {
+
+    private final IdempotencyRecordRepository repository;
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<IdempotencyRecord> findExisting(String username, String idempotencyKey) {
+        return repository.findByUsernameAndIdempotencyKey(username, idempotencyKey);
+    }
+
+    @Override
+    @Transactional
+    public void saveIfEligible(
+            String username,
+            String idempotencyKey,
+            int httpStatus,
+            String contentType,
+            String responseBody
+    ) {
+        if (httpStatus >= 500) {
+            log.info("Skipping idempotency persistence for 5xx response (status={}, user={})",
+                    httpStatus, username);
+            return;
+        }
+
+        IdempotencyRecord record = IdempotencyRecord.builder()
+                .username(username)
+                .idempotencyKey(idempotencyKey)
+                .httpStatus(httpStatus)
+                .contentType(contentType)
+                .responseBody(responseBody != null ? responseBody : "")
+                .build();
+
+        try {
+            repository.saveAndFlush(record);
+        } catch (DataIntegrityViolationException ex) {
+            log.warn("Idempotency record already persisted concurrently for user='{}', key='{}'",
+                    username, idempotencyKey);
+        }
+    }
+}
 
 === FILE: .\helpdesk-system\src\main\java\net\lop223\helpdesksystem\service\impl\ScheduledTicketTasksServiceImpl.java ===
 package net.lop223.helpdesksystem.service.impl;
@@ -1982,6 +2197,198 @@ public interface UsersDirectoryLookup {
     List<UserReference> getAll();
 }
 
+=== FILE: .\helpdesk-system\src\main\java\net\lop223\helpdesksystem\service\userclient\resilience\ResilienceEventLoggingConfig.java ===
+package net.lop223.helpdesksystem.service.userclient.resilience;
+
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
+import io.github.resilience4j.retry.Retry;
+import io.github.resilience4j.retry.RetryRegistry;
+import jakarta.annotation.PostConstruct;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.annotation.Configuration;
+
+@Slf4j
+@Configuration
+@RequiredArgsConstructor
+public class ResilienceEventLoggingConfig {
+
+    private final CircuitBreakerRegistry circuitBreakerRegistry;
+    private final RetryRegistry retryRegistry;
+
+    @PostConstruct
+    public void registerEventListeners() {
+        circuitBreakerRegistry.getAllCircuitBreakers().forEach(this::attachCircuitBreakerListeners);
+        circuitBreakerRegistry.getEventPublisher()
+                .onEntryAdded(event -> attachCircuitBreakerListeners(event.getAddedEntry()));
+
+        retryRegistry.getAllRetries().forEach(this::attachRetryListeners);
+        retryRegistry.getEventPublisher()
+                .onEntryAdded(event -> attachRetryListeners(event.getAddedEntry()));
+    }
+
+    private void attachCircuitBreakerListeners(CircuitBreaker circuitBreaker) {
+        circuitBreaker.getEventPublisher()
+                .onStateTransition(event -> log.warn(
+                        "[Resilience4j CircuitBreaker] '{}' state transition: {} -> {}",
+                        event.getCircuitBreakerName(),
+                        event.getStateTransition().getFromState(),
+                        event.getStateTransition().getToState()
+                ))
+                .onCallNotPermitted(event -> log.warn(
+                        "[Resilience4j CircuitBreaker] '{}' call rejected (state={})",
+                        event.getCircuitBreakerName(),
+                        circuitBreaker.getState()
+                ));
+    }
+
+    private void attachRetryListeners(Retry retry) {
+        retry.getEventPublisher()
+                .onRetry(event -> log.warn(
+                        "[Resilience4j Retry] '{}' retry attempt #{} due to: {}",
+                        event.getName(),
+                        event.getNumberOfRetryAttempts(),
+                        event.getLastThrowable() != null
+                                ? event.getLastThrowable().toString()
+                                : "unknown error"
+                ))
+                .onError(event -> log.error(
+                        "[Resilience4j Retry] '{}' failed after {} retry attempt(s): {}",
+                        event.getName(),
+                        event.getNumberOfRetryAttempts(),
+                        event.getLastThrowable() != null
+                                ? event.getLastThrowable().toString()
+                                : "unknown error"
+                ))
+                .onSuccess(event -> log.info(
+                        "[Resilience4j Retry] '{}' succeeded after {} retry attempt(s)",
+                        event.getName(),
+                        event.getNumberOfRetryAttempts()
+                ));
+    }
+}
+
+=== FILE: .\helpdesk-system\src\main\java\net\lop223\helpdesksystem\service\userclient\resilience\ResilientUserClientConfig.java ===
+package net.lop223.helpdesksystem.service.userclient.resilience;
+
+import net.lop223.helpdesksystem.service.userclient.grpc.GrpcUserLookupAdapter;
+import net.lop223.helpdesksystem.service.userclient.http.HttpUserLookupAdapter;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Primary;
+
+@Configuration
+public class ResilientUserClientConfig {
+
+    @Bean
+    @Primary
+    public ResilientUserLookupDecorator resilientUserLookupDecorator(
+            ObjectProvider<HttpUserLookupAdapter> httpAdapterProvider,
+            ObjectProvider<GrpcUserLookupAdapter> grpcAdapterProvider
+    ) {
+        HttpUserLookupAdapter httpAdapter = httpAdapterProvider.getIfAvailable();
+        if (httpAdapter != null) {
+            return new ResilientUserLookupDecorator(httpAdapter, httpAdapter, httpAdapter);
+        }
+
+        GrpcUserLookupAdapter grpcAdapter = grpcAdapterProvider.getIfAvailable();
+        if (grpcAdapter != null) {
+            return new ResilientUserLookupDecorator(grpcAdapter, grpcAdapter, grpcAdapter);
+        }
+
+        throw new IllegalStateException(
+                "No UserLookup transport adapter bean (HTTP or gRPC) is configured"
+        );
+    }
+}
+
+=== FILE: .\helpdesk-system\src\main\java\net\lop223\helpdesksystem\service\userclient\resilience\ResilientUserLookupDecorator.java ===
+package net.lop223.helpdesksystem.service.userclient.resilience;
+
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
+import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
+import io.github.resilience4j.retry.annotation.Retry;
+import lombok.RequiredArgsConstructor;
+import net.lop223.helpdesksystem.service.userclient.UserReference;
+import net.lop223.helpdesksystem.service.userclient.port.UserByIdLookup;
+import net.lop223.helpdesksystem.service.userclient.port.UserByUsernameLookup;
+import net.lop223.helpdesksystem.service.userclient.port.UsersDirectoryLookup;
+import net.lop223.helpdesksystem.utils.exception.UserServiceCircuitOpenException;
+
+import java.util.List;
+
+@RequiredArgsConstructor
+public class ResilientUserLookupDecorator
+        implements UserByIdLookup, UserByUsernameLookup, UsersDirectoryLookup {
+
+    private static final String CIRCUIT_BREAKER_NAME = "userService";
+    private static final String RETRY_NAME = "userService";
+
+    private final UserByIdLookup userByIdLookup;
+    private final UserByUsernameLookup userByUsernameLookup;
+    private final UsersDirectoryLookup usersDirectoryLookup;
+
+    @Override
+    @CircuitBreaker(name = CIRCUIT_BREAKER_NAME, fallbackMethod = "getAllFallback")
+    @Retry(name = RETRY_NAME)
+    public List<UserReference> getAll() {
+        return usersDirectoryLookup.getAll();
+    }
+
+    @Override
+    @CircuitBreaker(name = CIRCUIT_BREAKER_NAME, fallbackMethod = "getByIdFallback")
+    @Retry(name = RETRY_NAME)
+    public UserReference getById(Long id) {
+        return userByIdLookup.getById(id);
+    }
+
+    @Override
+    @CircuitBreaker(name = CIRCUIT_BREAKER_NAME, fallbackMethod = "getByUsernameFallback")
+    @Retry(name = RETRY_NAME)
+    public UserReference getByUsername(String username) {
+        return userByUsernameLookup.getByUsername(username);
+    }
+
+    @SuppressWarnings("unused")
+    private List<UserReference> getAllFallback(CallNotPermittedException ex) {
+        throw circuitOpenException(ex);
+    }
+
+    @SuppressWarnings("unused")
+    private List<UserReference> getAllFallback(RuntimeException ex) {
+        throw ex;
+    }
+
+    @SuppressWarnings("unused")
+    private UserReference getByIdFallback(Long id, CallNotPermittedException ex) {
+        throw circuitOpenException(ex);
+    }
+
+    @SuppressWarnings("unused")
+    private UserReference getByIdFallback(Long id, RuntimeException ex) {
+        throw ex;
+    }
+
+    @SuppressWarnings("unused")
+    private UserReference getByUsernameFallback(String username, CallNotPermittedException ex) {
+        throw circuitOpenException(ex);
+    }
+
+    @SuppressWarnings("unused")
+    private UserReference getByUsernameFallback(String username, RuntimeException ex) {
+        throw ex;
+    }
+
+    private UserServiceCircuitOpenException circuitOpenException(CallNotPermittedException ex) {
+        return new UserServiceCircuitOpenException(
+                "User service circuit breaker is OPEN; call rejected without contacting user-service",
+                ex
+        );
+    }
+}
+
 === FILE: .\helpdesk-system\src\main\java\net\lop223\helpdesksystem\service\userclient\UserClientTransportConfig.java ===
 package net.lop223.helpdesksystem.service.userclient;
 
@@ -2043,6 +2450,25 @@ public interface CategoryService {
     CategoryResponse create(CategoryRequest request);
     CategoryResponse update(Long id, CategoryRequest request);
     void delete(Long id);
+}
+
+=== FILE: .\helpdesk-system\src\main\java\net\lop223\helpdesksystem\service\IdempotencyService.java ===
+package net.lop223.helpdesksystem.service;
+
+import net.lop223.helpdesksystem.entity.IdempotencyRecord;
+
+import java.util.Optional;
+
+public interface IdempotencyService {
+    Optional<IdempotencyRecord> findExisting(String username, String idempotencyKey);
+
+    void saveIfEligible(
+            String username,
+            String idempotencyKey,
+            int httpStatus,
+            String contentType,
+            String responseBody
+    );
 }
 
 === FILE: .\helpdesk-system\src\main\java\net\lop223\helpdesksystem\service\ScheduledTicketTasksService.java ===
@@ -2362,6 +2788,11 @@ public class GlobalExceptionHandler {
         return buildResponse(HttpStatus.FORBIDDEN, "Access denied: insufficient permissions");
     }
 
+    @ExceptionHandler(UserServiceCircuitOpenException.class)
+    public ResponseEntity<Object> handleCircuitOpen(UserServiceCircuitOpenException ex) {
+        return buildResponse(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage());
+    }
+
     private ResponseEntity<Object> buildResponse(HttpStatus status, String message) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("timestamp", LocalDateTime.now());
@@ -2405,6 +2836,149 @@ public class ResourceNotFoundException extends RuntimeException {
 
     public ResourceNotFoundException(String message, Throwable cause) {
         super(message, cause);
+    }
+}
+
+=== FILE: .\helpdesk-system\src\main\java\net\lop223\helpdesksystem\utils\exception\UserServiceCircuitOpenException.java ===
+package net.lop223.helpdesksystem.utils.exception;
+
+public class UserServiceCircuitOpenException extends RuntimeException {
+    public UserServiceCircuitOpenException(String message) {
+        super(message);
+    }
+
+    public UserServiceCircuitOpenException(String message, Throwable cause) {
+        super(message, cause);
+    }
+}
+
+=== FILE: .\helpdesk-system\src\main\java\net\lop223\helpdesksystem\utils\idempotency\IdempotencyFilter.java ===
+package net.lop223.helpdesksystem.utils.idempotency;
+
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import net.lop223.helpdesksystem.entity.IdempotencyRecord;
+import net.lop223.helpdesksystem.service.IdempotencyService;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.core.oidc.user.OidcUser;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.stereotype.Component;
+import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.web.util.ContentCachingResponseWrapper;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.Optional;
+
+@Slf4j
+@Component
+@RequiredArgsConstructor
+public class IdempotencyFilter extends OncePerRequestFilter {
+
+    public static final String IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
+    public static final String REPLAY_HEADER = "X-Idempotent-Replay";
+    private static final String TARGET_PATH = "/api/tickets";
+    private static final int MAX_KEY_LENGTH = 255;
+
+    private final IdempotencyService idempotencyService;
+
+    @Override
+    protected boolean shouldNotFilter(HttpServletRequest request) {
+        if (!HttpMethod.POST.matches(request.getMethod())) {
+            return true;
+        }
+        String path = request.getServletPath();
+        return !TARGET_PATH.equals(path);
+    }
+
+    @Override
+    protected void doFilterInternal(
+            HttpServletRequest request,
+            HttpServletResponse response,
+            FilterChain filterChain
+    ) throws ServletException, IOException {
+        String rawKey = request.getHeader(IDEMPOTENCY_KEY_HEADER);
+        if (rawKey == null || rawKey.isBlank()) {
+            filterChain.doFilter(request, response);
+            return;
+        }
+
+        String idempotencyKey = rawKey.trim();
+        if (idempotencyKey.length() > MAX_KEY_LENGTH) {
+            response.sendError(
+                    HttpStatus.BAD_REQUEST.value(),
+                    "Idempotency-Key header must not exceed 255 characters"
+            );
+            return;
+        }
+
+        String username = resolveUsername();
+        if (username == null || username.isBlank()) {
+            filterChain.doFilter(request, response);
+            return;
+        }
+
+        Optional<IdempotencyRecord> existing = idempotencyService.findExisting(username, idempotencyKey);
+        if (existing.isPresent()) {
+            writeCachedResponse(response, existing.get());
+            log.info("Returned cached idempotent response for user='{}', key='{}', status={}",
+                    username, idempotencyKey, existing.get().getHttpStatus());
+            return;
+        }
+
+        ContentCachingResponseWrapper responseWrapper = new ContentCachingResponseWrapper(response);
+        try {
+            filterChain.doFilter(request, responseWrapper);
+            int status = responseWrapper.getStatus();
+            String body = new String(responseWrapper.getContentAsByteArray(), StandardCharsets.UTF_8);
+            String contentType = responseWrapper.getContentType() != null
+                    ? responseWrapper.getContentType()
+                    : MediaType.APPLICATION_JSON_VALUE;
+
+            idempotencyService.saveIfEligible(username, idempotencyKey, status, contentType, body);
+        } finally {
+            responseWrapper.copyBodyToResponse();
+        }
+    }
+
+    private void writeCachedResponse(HttpServletResponse response, IdempotencyRecord cached) throws IOException {
+        response.setStatus(cached.getHttpStatus());
+        response.setContentType(cached.getContentType());
+        response.setCharacterEncoding(StandardCharsets.UTF_8.name());
+        response.setHeader(REPLAY_HEADER, "true");
+        response.getWriter().write(cached.getResponseBody());
+    }
+
+    private String resolveUsername() {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication == null
+                || !authentication.isAuthenticated()
+                || authentication instanceof AnonymousAuthenticationToken) {
+            return null;
+        }
+
+        Object principal = authentication.getPrincipal();
+        if (principal instanceof Jwt jwt) {
+            String preferred = jwt.getClaimAsString("preferred_username");
+            if (preferred != null && !preferred.isBlank()) {
+                return preferred;
+            }
+        } else if (principal instanceof OidcUser oidcUser) {
+            String preferred = oidcUser.getPreferredUsername();
+            if (preferred != null && !preferred.isBlank()) {
+                return preferred;
+            }
+        }
+        return authentication.getName();
     }
 }
 
@@ -2988,6 +3562,88 @@ databaseChangeLog:
         - dropTable:
             tableName: app_user
 
+=== FILE: .\helpdesk-system\src\main\resources\db\changelog\changes\008-create-idempotency-record-table.yaml ===
+databaseChangeLog:
+  - changeSet:
+      id: 008-create-idempotency-record-table
+      author: lop223
+      changes:
+        - createTable:
+            tableName: idempotency_record
+            columns:
+              - column:
+                  name: id
+                  type: BIGSERIAL
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+              - column:
+                  name: username
+                  type: VARCHAR(100)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: idempotency_key
+                  type: VARCHAR(255)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: http_status
+                  type: INTEGER
+                  constraints:
+                    nullable: false
+              - column:
+                  name: content_type
+                  type: VARCHAR(100)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: response_body
+                  type: TEXT
+                  constraints:
+                    nullable: false
+              - column:
+                  name: created_at
+                  type: TIMESTAMP
+                  constraints:
+                    nullable: false
+
+        - addUniqueConstraint:
+            tableName: idempotency_record
+            columnNames: username, idempotency_key
+            constraintName: uq_idempotency_username_key
+
+=== FILE: .\helpdesk-system\src\main\resources\db\changelog\changes\009-create-shedlock-table.yaml ===
+databaseChangeLog:
+  - changeSet:
+      id: 009-create-shedlock-table
+      author: lop223
+      changes:
+        - createTable:
+            tableName: shedlock
+            columns:
+              - column:
+                  name: name
+                  type: VARCHAR(64)
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+              - column:
+                  name: lock_until
+                  type: TIMESTAMP
+                  constraints:
+                    nullable: false
+              - column:
+                  name: locked_at
+                  type: TIMESTAMP
+                  constraints:
+                    nullable: false
+              - column:
+                  name: locked_by
+                  type: VARCHAR(255)
+                  constraints:
+                    nullable: false
+
 === FILE: .\helpdesk-system\src\main\resources\db\changelog\db.changelog-master.yaml ===
 databaseChangeLog:
   - include:
@@ -3004,6 +3660,10 @@ databaseChangeLog:
       file: db/changelog/changes/006-detach-user-references.yaml
   - include:
       file: db/changelog/changes/007-drop-local-app-user.yaml
+  - include:
+      file: db/changelog/changes/008-create-idempotency-record-table.yaml
+  - include:
+      file: db/changelog/changes/009-create-shedlock-table.yaml
 
 === FILE: .\helpdesk-system\src\main\resources\templates\categories\form.html ===
 <!DOCTYPE html>
@@ -3173,6 +3833,138 @@ databaseChangeLog:
 </table>
 </body>
 </html>
+
+=== FILE: .\helpdesk-system\src\main\resources\templates\application.yml ===
+spring:
+  application:
+    name: helpdesk-system
+
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5433/helpdesk_db}
+    username: ${SPRING_DATASOURCE_USERNAME:helpdesk_user}
+    password: ${SPRING_DATASOURCE_PASSWORD:helpdesk_pass}
+    driver-class-name: org.postgresql.Driver
+
+  jpa:
+    # ddl-auto НЕ використовуємо - схемою керує Liquibase
+    hibernate:
+      ddl-auto: validate
+    show-sql: true
+    properties:
+      hibernate:
+        format_sql: true
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+
+  liquibase:
+    change-log: classpath:db/changelog/db.changelog-master.yaml
+    enabled: true
+
+  thymeleaf:
+    cache: false
+
+  security:
+    oauth2:
+      client:
+        registration:
+          keycloak:
+            client-id: helpdesk-ui-client
+            client-authentication-method: none
+            authorization-grant-type: authorization_code
+            scope: openid,profile,email
+            redirect-uri: "{baseUrl}/login/oauth2/code/{registrationId}"
+        provider:
+          keycloak:
+            user-name-attribute: preferred_username
+            authorization-uri: ${KEYCLOAK_AUTHORIZATION_URI:http://localhost:8080/realms/helpdesk-realm/protocol/openid-connect/auth}
+            token-uri: ${KEYCLOAK_TOKEN_URI:http://localhost:8080/realms/helpdesk-realm/protocol/openid-connect/token}
+            user-info-uri: ${KEYCLOAK_USER_INFO_URI:http://localhost:8080/realms/helpdesk-realm/protocol/openid-connect/userinfo}
+            jwk-set-uri: ${KEYCLOAK_JWK_SET_URI:http://localhost:8080/realms/helpdesk-realm/protocol/openid-connect/certs}
+      resourceserver:
+        jwt:
+          issuer-uri: ${KEYCLOAK_ISSUER_URI:http://localhost:8080/realms/helpdesk-realm}
+          jwk-set-uri: ${KEYCLOAK_JWK_SET_URI:http://localhost:8080/realms/helpdesk-realm/protocol/openid-connect/certs}
+
+  quartz:
+    job-store-type: jdbc
+    jdbc:
+      initialize-schema: never
+    overwrite-existing-jobs: true
+    properties:
+      org:
+        quartz:
+          scheduler:
+            instanceName: HelpdeskScheduler
+            instanceId: AUTO
+          jobStore:
+            driverDelegateClass: org.quartz.impl.jdbcjobstore.PostgreSQLDelegate
+            tablePrefix: QRTZ_
+
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME:helpdesk}
+    password: ${RABBITMQ_PASSWORD:helpdesk}
+    publisher-confirm-type: correlated
+    publisher-returns: true
+
+server:
+  port: ${SERVER_PORT:8081}
+
+logging:
+  level:
+    org.springframework.security: DEBUG
+    liquibase: INFO
+
+services:
+  notification:
+    base-url: ${NOTIFICATION_SERVICE_URL:http://localhost:8083}
+    api-token: ${NOTIFICATION_API_TOKEN:}
+
+  user:
+    base-url: ${USER_SERVICE_URL:http://localhost:8082}
+    api-token: ${USER_SERVICE_API_TOKEN:}
+    transport: ${USER_SERVICE_TRANSPORT:http}
+    http:
+      connect-timeout: ${USER_SERVICE_HTTP_CONNECT_TIMEOUT:2s}
+      read-timeout: ${USER_SERVICE_HTTP_READ_TIMEOUT:4s}
+    grpc:
+      host: ${USER_SERVICE_GRPC_HOST:localhost}
+      port: ${USER_SERVICE_GRPC_PORT:9092}
+      deadline: ${USER_SERVICE_GRPC_DEADLINE:3s}
+
+resilience4j:
+  circuitbreaker:
+    circuit-breaker-aspect-order: 1
+    instances:
+      userService:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 6
+        minimum-number-of-calls: 4
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 15s
+        permitted-number-of-calls-in-half-open-state: 2
+        automatic-transition-from-open-to-half-open-enabled: true
+        record-exceptions:
+          - net.lop223.helpdesksystem.utils.exception.RemoteServiceUnavailableException
+        ignore-exceptions:
+          - net.lop223.helpdesksystem.utils.exception.ResourceNotFoundException
+
+  retry:
+    retry-aspect-order: 2
+    instances:
+      userService:
+        max-attempts: 3
+        wait-duration: 500ms
+        retry-exceptions:
+          - net.lop223.helpdesksystem.utils.exception.RemoteServiceUnavailableException
+        ignore-exceptions:
+          - net.lop223.helpdesksystem.utils.exception.ResourceNotFoundException
+
+app:
+  scheduling:
+    heartbeat-fixed-delay: ${APP_SCHEDULING_HEARTBEAT_DELAY:PT15S}
+    lock-at-most-for: ${APP_SCHEDULING_LOCK_AT_MOST:PT30S}
+    lock-at-least-for: ${APP_SCHEDULING_LOCK_AT_LEAST:PT10S}
 
 === FILE: .\helpdesk-system\src\main\resources\templates\index.html ===
 <!DOCTYPE html>
@@ -4513,6 +5305,118 @@ class QuartzJobsConfigTest {
     }
 }
 
+=== FILE: .\helpdesk-system\src\main\test\net\lop223\helpdesksystem\scheduler\TicketPulseScheduledTaskLockTest.java ===
+package net.lop223.helpdesksystem.scheduler;
+
+import net.javacrumbs.shedlock.core.LockConfiguration;
+import net.javacrumbs.shedlock.core.LockProvider;
+import net.javacrumbs.shedlock.core.SimpleLock;
+import net.javacrumbs.shedlock.provider.jdbctemplate.JdbcTemplateLockProvider;
+import net.javacrumbs.shedlock.spring.annotation.EnableSchedulerLock;
+import net.lop223.helpdesksystem.config.ShedLockConfig;
+import net.lop223.helpdesksystem.repository.TicketRepository;
+import net.lop223.helpdesksystem.utils.enums.TicketStatus;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.test.context.junit.jupiter.SpringJUnitConfig;
+
+import javax.sql.DataSource;
+import java.time.Instant;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@SpringJUnitConfig(classes = {
+        TicketPulseScheduledTaskLockTest.TestConfig.class,
+        TicketPulseScheduledTask.class
+})
+class TicketPulseScheduledTaskLockTest {
+
+    @Configuration
+    @EnableSchedulerLock(defaultLockAtMostFor = "PT30S")
+    static class TestConfig {
+
+        @Bean
+        TicketRepository ticketRepository() {
+            return mock(TicketRepository.class);
+        }
+
+        @Bean
+        InMemoryLockProvider lockProvider() {
+            return new InMemoryLockProvider();
+        }
+    }
+
+    static class InMemoryLockProvider implements LockProvider {
+        private final Map<String, Instant> locks = new ConcurrentHashMap<>();
+
+        @Override
+        public Optional<SimpleLock> lock(LockConfiguration lockConfiguration) {
+            Instant now = Instant.now();
+            Instant lockedUntil = locks.get(lockConfiguration.getName());
+            if (lockedUntil != null && lockedUntil.isAfter(now)) {
+                return Optional.empty();
+            }
+            locks.put(lockConfiguration.getName(), lockConfiguration.getLockAtMostUntil());
+            return Optional.of(() ->
+                    locks.put(lockConfiguration.getName(), lockConfiguration.getLockAtLeastUntil())
+            );
+        }
+
+        void clear() {
+            locks.clear();
+        }
+    }
+
+    @Autowired
+    private TicketPulseScheduledTask task;
+
+    @Autowired
+    private TicketRepository ticketRepository;
+
+    @Autowired
+    private InMemoryLockProvider lockProvider;
+
+    @BeforeEach
+    void setUp() {
+        reset(ticketRepository);
+        lockProvider.clear();
+    }
+
+    @Test
+    @DisplayName("Перший запуск захоплює ShedLock, а повторний у межах lockAtLeastFor пропускається")
+    void scheduledTask_acquiresLockOnceAndSkipsSecondConcurrentRun() {
+        when(ticketRepository.countByStatus(TicketStatus.NEW)).thenReturn(3L);
+        when(ticketRepository.countByStatus(TicketStatus.IN_PROGRESS)).thenReturn(2L);
+
+        // Перший інстанс захоплює lock і виконує метод (LockAssert.assertLocked() проходить успішно)
+        assertDoesNotThrow(() -> task.logActiveTicketsPulse());
+        // Другий інстанс у той самий часовий інтервал не отримує lock і пропускає виконання
+        assertDoesNotThrow(() -> task.logActiveTicketsPulse());
+
+        verify(ticketRepository, times(1)).countByStatus(TicketStatus.NEW);
+        verify(ticketRepository, times(1)).countByStatus(TicketStatus.IN_PROGRESS);
+    }
+
+    @Test
+    @DisplayName("ShedLockConfig створює JdbcTemplateLockProvider для DataSource")
+    void shedLockConfig_createsJdbcTemplateLockProvider() {
+        ShedLockConfig config = new ShedLockConfig();
+        DataSource dataSource = mock(DataSource.class);
+
+        LockProvider provider = config.lockProvider(dataSource);
+
+        assertInstanceOf(JdbcTemplateLockProvider.class, provider);
+    }
+}
+
 === FILE: .\helpdesk-system\src\main\test\net\lop223\helpdesksystem\service\async\AsyncInfrastructureTest.java ===
 package net.lop223.helpdesksystem.service.async;
 
@@ -5113,6 +6017,89 @@ class CategoryServiceImplTest {
     }
 }
 
+
+=== FILE: .\helpdesk-system\src\main\test\net\lop223\helpdesksystem\service\impl\IdempotencyServiceImplTest.java ===
+package net.lop223.helpdesksystem.service.impl;
+
+import net.lop223.helpdesksystem.entity.IdempotencyRecord;
+import net.lop223.helpdesksystem.repository.IdempotencyRecordRepository;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataIntegrityViolationException;
+
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+class IdempotencyServiceImplTest {
+
+    @Mock
+    private IdempotencyRecordRepository repository;
+
+    @InjectMocks
+    private IdempotencyServiceImpl service;
+
+    @Test
+    @DisplayName("findExisting: делегує пошук за username та idempotencyKey")
+    void findExisting_delegatesToRepository() {
+        IdempotencyRecord record = IdempotencyRecord.builder()
+                .username("user1")
+                .idempotencyKey("key-1")
+                .httpStatus(201)
+                .contentType("application/json")
+                .responseBody("{\"id\":1}")
+                .build();
+        when(repository.findByUsernameAndIdempotencyKey("user1", "key-1"))
+                .thenReturn(Optional.of(record));
+
+        Optional<IdempotencyRecord> result = service.findExisting("user1", "key-1");
+
+        assertTrue(result.isPresent());
+        assertEquals(201, result.get().getHttpStatus());
+    }
+
+    @Test
+    @DisplayName("saveIfEligible: зберігає успішну або 4xx відповідь")
+    void saveIfEligible_non5xx_savesRecord() {
+        service.saveIfEligible("user1", "key-1", 201, "application/json", "{\"id\":42}");
+
+        ArgumentCaptor<IdempotencyRecord> captor = ArgumentCaptor.forClass(IdempotencyRecord.class);
+        verify(repository).saveAndFlush(captor.capture());
+        IdempotencyRecord saved = captor.getValue();
+        assertEquals("user1", saved.getUsername());
+        assertEquals("key-1", saved.getIdempotencyKey());
+        assertEquals(201, saved.getHttpStatus());
+        assertEquals("application/json", saved.getContentType());
+        assertEquals("{\"id\":42}", saved.getResponseBody());
+    }
+
+    @Test
+    @DisplayName("saveIfEligible: не зберігає відповіді зі статусом 5xx")
+    void saveIfEligible_5xxStatus_skipsPersistence() {
+        service.saveIfEligible("user1", "key-503", 503, "application/json", "{\"status\":503}");
+
+        verifyNoInteractions(repository);
+    }
+
+    @Test
+    @DisplayName("saveIfEligible: ігнорує DataIntegrityViolationException при конкурентному дублюванні")
+    void saveIfEligible_concurrentInsert_doesNotThrow() {
+        when(repository.saveAndFlush(any()))
+                .thenThrow(new DataIntegrityViolationException("duplicate key"));
+
+        assertDoesNotThrow(() ->
+                service.saveIfEligible("user1", "key-dup", 201, "application/json", "{\"id\":10}")
+        );
+    }
+}
 
 === FILE: .\helpdesk-system\src\main\test\net\lop223\helpdesksystem\service\impl\ScheduledTicketTasksServiceImplTest.java ===
 package net.lop223.helpdesksystem.service.impl;
@@ -6154,6 +7141,167 @@ class HttpUserLookupAdapterTest {
     }
 }
 
+=== FILE: .\helpdesk-system\src\main\test\net\lop223\helpdesksystem\service\userclient\resilience\ResilientUserLookupDecoratorTest.java ===
+package net.lop223.helpdesksystem.service.userclient.resilience;
+
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
+import io.github.resilience4j.springboot3.circuitbreaker.autoconfigure.CircuitBreakerAutoConfiguration;
+import io.github.resilience4j.springboot3.retry.autoconfigure.RetryAutoConfiguration;
+import net.lop223.helpdesksystem.service.userclient.UserReference;
+import net.lop223.helpdesksystem.service.userclient.port.UserByIdLookup;
+import net.lop223.helpdesksystem.service.userclient.port.UserByUsernameLookup;
+import net.lop223.helpdesksystem.service.userclient.port.UsersDirectoryLookup;
+import net.lop223.helpdesksystem.utils.exception.RemoteServiceUnavailableException;
+import net.lop223.helpdesksystem.utils.exception.ResourceNotFoundException;
+import net.lop223.helpdesksystem.utils.exception.UserServiceCircuitOpenException;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
+import org.springframework.boot.autoconfigure.aop.AopAutoConfiguration;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
+
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@SpringBootTest(
+        classes = ResilientUserLookupDecoratorTest.TestConfig.class,
+        webEnvironment = SpringBootTest.WebEnvironment.NONE,
+        properties = {
+                "resilience4j.circuitbreaker.circuit-breaker-aspect-order=1",
+                "resilience4j.circuitbreaker.instances.userService.sliding-window-type=COUNT_BASED",
+                "resilience4j.circuitbreaker.instances.userService.sliding-window-size=4",
+                "resilience4j.circuitbreaker.instances.userService.minimum-number-of-calls=2",
+                "resilience4j.circuitbreaker.instances.userService.failure-rate-threshold=50",
+                "resilience4j.circuitbreaker.instances.userService.wait-duration-in-open-state=200ms",
+                "resilience4j.circuitbreaker.instances.userService.permitted-number-of-calls-in-half-open-state=2",
+                "resilience4j.circuitbreaker.instances.userService.automatic-transition-from-open-to-half-open-enabled=true",
+                "resilience4j.circuitbreaker.instances.userService.record-exceptions=net.lop223.helpdesksystem.utils.exception.RemoteServiceUnavailableException",
+                "resilience4j.circuitbreaker.instances.userService.ignore-exceptions=net.lop223.helpdesksystem.utils.exception.ResourceNotFoundException",
+                "resilience4j.retry.retry-aspect-order=2",
+                "resilience4j.retry.instances.userService.max-attempts=3",
+                "resilience4j.retry.instances.userService.wait-duration=10ms",
+                "resilience4j.retry.instances.userService.retry-exceptions=net.lop223.helpdesksystem.utils.exception.RemoteServiceUnavailableException",
+                "resilience4j.retry.instances.userService.ignore-exceptions=net.lop223.helpdesksystem.utils.exception.ResourceNotFoundException"
+        }
+)
+@ImportAutoConfiguration({
+        AopAutoConfiguration.class,
+        CircuitBreakerAutoConfiguration.class,
+        RetryAutoConfiguration.class
+})
+class ResilientUserLookupDecoratorTest {
+
+    interface TestUserLookupPort extends UserByIdLookup, UserByUsernameLookup, UsersDirectoryLookup {
+    }
+
+    @Configuration
+    @Import(ResilienceEventLoggingConfig.class)
+    static class TestConfig {
+
+        @Bean
+        TestUserLookupPort delegatePort() {
+            return mock(TestUserLookupPort.class);
+        }
+
+        @Bean
+        ResilientUserLookupDecorator resilientUserLookupDecorator(TestUserLookupPort delegatePort) {
+            return new ResilientUserLookupDecorator(delegatePort, delegatePort, delegatePort);
+        }
+    }
+
+    @Autowired
+    private ResilientUserLookupDecorator decorator;
+
+    @Autowired
+    private TestUserLookupPort delegate;
+
+    @Autowired
+    private CircuitBreakerRegistry circuitBreakerRegistry;
+
+    @BeforeEach
+    void setUp() {
+        reset(delegate);
+        circuitBreakerRegistry.circuitBreaker("userService").reset();
+    }
+
+    @Test
+    @DisplayName("Retry повторює виклик при тимчасовій помилці та повертає результат після успіху")
+    void retry_transientFailuresThenSuccess_retriesAndReturnsUser() {
+        when(delegate.getById(1L))
+                .thenThrow(new RemoteServiceUnavailableException("Connection refused"))
+                .thenThrow(new RemoteServiceUnavailableException("Timeout"))
+                .thenReturn(new UserReference(1L, "admin"));
+
+        UserReference result = decorator.getById(1L);
+
+        assertEquals(new UserReference(1L, "admin"), result);
+        verify(delegate, times(3)).getById(1L);
+        assertEquals(
+                CircuitBreaker.State.CLOSED,
+                circuitBreakerRegistry.circuitBreaker("userService").getState()
+        );
+    }
+
+    @Test
+    @DisplayName("ResourceNotFoundException (404) не викликає Retry і не вважається збоєм CircuitBreaker")
+    void notFound_isIgnoredByRetryAndCircuitBreaker() {
+        when(delegate.getByUsername("ghost"))
+                .thenThrow(new ResourceNotFoundException("User not found: ghost"));
+
+        for (int i = 0; i < 4; i++) {
+            assertThrows(ResourceNotFoundException.class, () -> decorator.getByUsername("ghost"));
+        }
+
+        verify(delegate, times(4)).getByUsername("ghost");
+        assertEquals(
+                CircuitBreaker.State.CLOSED,
+                circuitBreakerRegistry.circuitBreaker("userService").getState()
+        );
+    }
+
+    @Test
+    @DisplayName("CircuitBreaker розмикається після порогу збоїв, відхиляє виклики власним винятком і відновлюється через HALF_OPEN")
+    void circuitBreaker_opensRejectsAndRecoversViaHalfOpen() throws InterruptedException {
+        when(delegate.getAll())
+                .thenThrow(new RemoteServiceUnavailableException("Service B is down"));
+
+        // 2 невдалі бізнес-виклики * 3 спроби Retry = 6 звернень до делегата
+        assertThrows(RemoteServiceUnavailableException.class, () -> decorator.getAll());
+        assertThrows(RemoteServiceUnavailableException.class, () -> decorator.getAll());
+
+        CircuitBreaker cb = circuitBreakerRegistry.circuitBreaker("userService");
+        assertEquals(CircuitBreaker.State.OPEN, cb.getState());
+        verify(delegate, times(6)).getAll();
+
+        // Поки вимикач OPEN, делегат не викликається взагалі, а fallback кидає UserServiceCircuitOpenException
+        UserServiceCircuitOpenException openEx = assertThrows(
+                UserServiceCircuitOpenException.class,
+                () -> decorator.getAll()
+        );
+        assertTrue(openEx.getMessage().contains("OPEN"));
+        verify(delegate, times(6)).getAll();
+
+        // Чекаємо завершення wait-duration-in-open-state (200ms) та відновлюємо роботу сервісу
+        Thread.sleep(300);
+        reset(delegate);
+        when(delegate.getAll()).thenReturn(List.of(new UserReference(1L, "admin")));
+
+        // 2 пробні виклики у стані HALF_OPEN мають повернути вимикач у CLOSED
+        assertEquals(1, decorator.getAll().size());
+        assertEquals(1, decorator.getAll().size());
+        assertEquals(CircuitBreaker.State.CLOSED, cb.getState());
+    }
+}
+
 === FILE: .\helpdesk-system\src\main\test\net\lop223\helpdesksystem\service\userclient\UserClientConfigurationTest.java ===
 package net.lop223.helpdesksystem.service.userclient;
 
@@ -6597,8 +7745,205 @@ class GlobalExceptionHandlerTest {
         assertEquals("User service is unavailable", body.get("message"));
         assertInstanceOf(LocalDateTime.class, body.get("timestamp"));
     }
+
+    @Test
+    @DisplayName("handleCircuitOpen: повертає 503 з поясненням розімкненого Circuit Breaker")
+    void handleCircuitOpen_circuitOpen_returnsServiceUnavailableBody() {
+        UserServiceCircuitOpenException ex = new UserServiceCircuitOpenException(
+                "User service circuit breaker is OPEN; call rejected without contacting user-service"
+        );
+
+        ResponseEntity<Object> response = handler.handleCircuitOpen(ex);
+
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, response.getStatusCode());
+        Map<String, Object> body = body(response);
+        assertEquals(503, body.get("status"));
+        assertEquals("Service Unavailable", body.get("error"));
+        assertEquals(
+                "User service circuit breaker is OPEN; call rejected without contacting user-service",
+                body.get("message")
+        );
+        assertInstanceOf(LocalDateTime.class, body.get("timestamp"));
+    }
 }
 
+
+=== FILE: .\helpdesk-system\src\main\test\net\lop223\helpdesksystem\utils\idempotency\IdempotencyFilterTest.java ===
+package net.lop223.helpdesksystem.utils.idempotency;
+
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.http.HttpServletResponse;
+import net.lop223.helpdesksystem.entity.IdempotencyRecord;
+import net.lop223.helpdesksystem.service.IdempotencyService;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+class IdempotencyFilterTest {
+
+    @Mock
+    private IdempotencyService idempotencyService;
+
+    @Mock
+    private FilterChain filterChain;
+
+    @InjectMocks
+    private IdempotencyFilter filter;
+
+    @AfterEach
+    void tearDown() {
+        SecurityContextHolder.clearContext();
+    }
+
+    private void authenticateAs(String username) {
+        Jwt jwt = Jwt.withTokenValue("token")
+                .header("alg", "none")
+                .claim("sub", "sub-" + username)
+                .claim("preferred_username", username)
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(300))
+                .build();
+        SecurityContextHolder.getContext().setAuthentication(
+                new JwtAuthenticationToken(jwt, List.of())
+        );
+    }
+
+    private MockHttpServletRequest postTicketsRequest(String key) {
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/tickets");
+        request.setServletPath("/api/tickets");
+        if (key != null) {
+            request.addHeader(IdempotencyFilter.IDEMPOTENCY_KEY_HEADER, key);
+        }
+        return request;
+    }
+
+    @Test
+    @DisplayName("Запит без Idempotency-Key проходить у звичному режимі")
+    void requestWithoutHeader_passesThroughWithoutSaving() throws Exception {
+        authenticateAs("user1");
+        MockHttpServletRequest request = postTicketsRequest(null);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        filter.doFilter(request, response, filterChain);
+
+        verify(filterChain, times(1)).doFilter(request, response);
+        verifyNoInteractions(idempotencyService);
+    }
+
+    @Test
+    @DisplayName("Перший POST із Idempotency-Key виконується та зберігає відповідь")
+    void firstRequestWithKey_executesAndSavesResponse() throws Exception {
+        authenticateAs("user1");
+        MockHttpServletRequest request = postTicketsRequest("req-100");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        when(idempotencyService.findExisting("user1", "req-100")).thenReturn(Optional.empty());
+        doAnswer(invocation -> {
+            HttpServletResponse wrapped = invocation.getArgument(1);
+            wrapped.setStatus(201);
+            wrapped.setContentType("application/json");
+            wrapped.getWriter().write("{\"id\":100}");
+            return null;
+        }).when(filterChain).doFilter(any(), any());
+
+        filter.doFilter(request, response, filterChain);
+
+        assertEquals(201, response.getStatus());
+        assertEquals("{\"id\":100}", response.getContentAsString());
+        verify(idempotencyService).saveIfEligible(
+                eq("user1"),
+                eq("req-100"),
+                eq(201),
+                contains("application/json"),
+                eq("{\"id\":100}")
+        );
+    }
+
+    @Test
+    @DisplayName("Повторний POST того самого користувача з тим самим ключем повертає збережену відповідь без створення об'єкта")
+    void duplicateRequestSameUser_returnsCachedResponseWithoutInvokingChain() throws Exception {
+        authenticateAs("user1");
+        MockHttpServletRequest request = postTicketsRequest("req-100");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        IdempotencyRecord cached = IdempotencyRecord.builder()
+                .username("user1")
+                .idempotencyKey("req-100")
+                .httpStatus(201)
+                .contentType("application/json")
+                .responseBody("{\"id\":100}")
+                .build();
+        when(idempotencyService.findExisting("user1", "req-100")).thenReturn(Optional.of(cached));
+
+        filter.doFilter(request, response, filterChain);
+
+        verifyNoInteractions(filterChain);
+        verify(idempotencyService, never()).saveIfEligible(any(), any(), anyInt(), any(), any());
+        assertEquals(201, response.getStatus());
+        assertEquals("{\"id\":100}", response.getContentAsString());
+        assertEquals("true", response.getHeader(IdempotencyFilter.REPLAY_HEADER));
+    }
+
+    @Test
+    @DisplayName("Однаковий ключ від іншого користувача обробляється як окремий запит")
+    void sameKeyDifferentUser_executesAsSeparateRequest() throws Exception {
+        authenticateAs("user2");
+        MockHttpServletRequest request = postTicketsRequest("req-100");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        when(idempotencyService.findExisting("user2", "req-100")).thenReturn(Optional.empty());
+        doAnswer(invocation -> {
+            HttpServletResponse wrapped = invocation.getArgument(1);
+            wrapped.setStatus(201);
+            wrapped.setContentType("application/json");
+            wrapped.getWriter().write("{\"id\":200}");
+            return null;
+        }).when(filterChain).doFilter(any(), any());
+
+        filter.doFilter(request, response, filterChain);
+
+        verify(filterChain, times(1)).doFilter(any(), any());
+        verify(idempotencyService).saveIfEligible(
+                eq("user2"),
+                eq("req-100"),
+                eq(201),
+                contains("application/json"),
+                eq("{\"id\":200}")
+        );
+    }
+
+    @Test
+    @DisplayName("GET або інший URI ігноруються фільтром")
+    void nonTargetRequest_bypassesFilter() throws Exception {
+        MockHttpServletRequest getRequest = new MockHttpServletRequest("GET", "/api/tickets");
+        getRequest.setServletPath("/api/tickets");
+        getRequest.addHeader(IdempotencyFilter.IDEMPOTENCY_KEY_HEADER, "req-1");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        filter.doFilter(getRequest, response, filterChain);
+
+        verify(filterChain).doFilter(getRequest, response);
+        verifyNoInteractions(idempotencyService);
+    }
+}
 
 === FILE: .\helpdesk-system\src\main\test\net\lop223\helpdesksystem\utils\validation\HighPriorityRequiresDescriptionValidatorTest.java ===
 package net.lop223.helpdesksystem.utils.validation;
@@ -6897,6 +8242,25 @@ ENTRYPOINT ["java", "-jar", "/app/app.jar"]
             <artifactId>grpc-inprocess</artifactId>
             <version>1.68.1</version>
             <scope>test</scope>
+        </dependency>
+
+        <!-- Resilience4j -->
+        <dependency>
+            <groupId>io.github.resilience4j</groupId>
+            <artifactId>resilience4j-spring-boot3</artifactId>
+            <version>${resilience4j.version}</version>
+        </dependency>
+
+        <!-- ShedLock -->
+        <dependency>
+            <groupId>net.javacrumbs.shedlock</groupId>
+            <artifactId>shedlock-spring</artifactId>
+            <version>${shedlock.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>net.javacrumbs.shedlock</groupId>
+            <artifactId>shedlock-provider-jdbc-template</artifactId>
+            <version>${shedlock.version}</version>
         </dependency>
     </dependencies>
 
@@ -7811,7 +9175,7 @@ package net.lop223.userservice.controller;
 
 import jakarta.validation.Valid;
 import net.lop223.userservice.dto.request.AppUserRequest;
-import net.lop223.userservice.dto.request.AppUserResponse;
+import net.lop223.userservice.dto.response.AppUserResponse;
 import net.lop223.userservice.service.AppUserService;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
@@ -8222,7 +9586,7 @@ import net.lop223.usercontract.grpc.GetUserByIdRequest;
 import net.lop223.usercontract.grpc.GetUserByUsernameRequest;
 import net.lop223.usercontract.grpc.UserLookupGrpcServiceGrpc;
 import net.lop223.usercontract.grpc.UserMessage;
-import net.lop223.userservice.dto.request.AppUserResponse;
+import net.lop223.userservice.dto.response.AppUserResponse;
 import net.lop223.userservice.service.AppUserService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -8393,7 +9757,7 @@ public class InternalApiTokenValidator {
 package net.lop223.userservice.service.impl;
 
 import net.lop223.userservice.dto.request.AppUserRequest;
-import net.lop223.userservice.dto.request.AppUserResponse;
+import net.lop223.userservice.dto.response.AppUserResponse;
 import net.lop223.userservice.entity.AppUser;
 import net.lop223.userservice.repository.AppUserRepository;
 import net.lop223.userservice.service.AppUserService;
@@ -8474,7 +9838,7 @@ public class AppUserServiceImpl implements AppUserService {
 package net.lop223.userservice.service;
 
 import net.lop223.userservice.dto.request.AppUserRequest;
-import net.lop223.userservice.dto.request.AppUserResponse;
+import net.lop223.userservice.dto.response.AppUserResponse;
 
 import java.util.List;
 
@@ -8684,7 +10048,7 @@ import net.lop223.usercontract.grpc.GetUserByIdRequest;
 import net.lop223.usercontract.grpc.GetUserByUsernameRequest;
 import net.lop223.usercontract.grpc.UserLookupGrpcServiceGrpc;
 import net.lop223.usercontract.grpc.UserMessage;
-import net.lop223.userservice.dto.request.AppUserResponse;
+import net.lop223.userservice.dto.response.AppUserResponse;
 import net.lop223.userservice.security.InternalApiTokenValidator;
 import net.lop223.userservice.service.AppUserService;
 import net.lop223.userservice.utils.enums.Role;
@@ -9129,8 +10493,53 @@ services:
       KEYCLOAK_AUTHORIZATION_URI: http://localhost:8080/realms/helpdesk-realm/protocol/openid-connect/auth
       KEYCLOAK_TOKEN_URI: http://keycloak:8080/realms/helpdesk-realm/protocol/openid-connect/token
       KEYCLOAK_USER_INFO_URI: http://keycloak:8080/realms/helpdesk-realm/protocol/openid-connect/userinfo
+      APP_INSTANCE_ID: helpdesk-system-1
     ports:
       - "127.0.0.1:8081:8081"
+    depends_on:
+      helpdesk-postgres:
+        condition: service_healthy
+      user-service:
+        condition: service_started
+      notification-service:
+        condition: service_started
+      rabbitmq:
+        condition: service_healthy
+      keycloak-provision:
+        condition: service_completed_successfully
+
+  helpdesk-system-2:
+    profiles: ["ha"]
+    build:
+      context: .
+      dockerfile: helpdesk-system/Dockerfile
+    environment:
+      SERVER_PORT: 8084
+      APP_INSTANCE_ID: helpdesk-system-2
+      SPRING_DATASOURCE_URL: jdbc:postgresql://helpdesk-postgres:5432/helpdesk_db
+      SPRING_DATASOURCE_USERNAME: ${HELPDESK_DB_USERNAME:-helpdesk_user}
+      SPRING_DATASOURCE_PASSWORD: ${HELPDESK_DB_PASSWORD:?Set HELPDESK_DB_PASSWORD in .env}
+      SERVICES_USER_BASE_URL: http://user-service:8082
+      SERVICES_USER_API_TOKEN: ${USER_SERVICE_API_TOKEN:?Set USER_SERVICE_API_TOKEN in .env}
+      USER_SERVICE_TRANSPORT: ${USER_SERVICE_TRANSPORT:-http}
+      USER_SERVICE_HTTP_CONNECT_TIMEOUT: ${USER_SERVICE_HTTP_CONNECT_TIMEOUT:-2s}
+      USER_SERVICE_HTTP_READ_TIMEOUT: ${USER_SERVICE_HTTP_READ_TIMEOUT:-4s}
+      USER_SERVICE_GRPC_HOST: ${USER_SERVICE_GRPC_HOST:-user-service}
+      USER_SERVICE_GRPC_PORT: ${USER_SERVICE_GRPC_PORT:-9092}
+      USER_SERVICE_GRPC_DEADLINE: ${USER_SERVICE_GRPC_DEADLINE:-3s}
+      SERVICES_NOTIFICATION_BASE_URL: http://notification-service:8083
+      SERVICES_NOTIFICATION_API_TOKEN: ${NOTIFICATION_API_TOKEN:?Set NOTIFICATION_API_TOKEN in .env}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USERNAME: ${RABBITMQ_USERNAME:-helpdesk}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}
+      KEYCLOAK_ISSUER_URI: http://localhost:8080/realms/helpdesk-realm
+      KEYCLOAK_JWK_SET_URI: http://keycloak:8080/realms/helpdesk-realm/protocol/openid-connect/certs
+      KEYCLOAK_AUTHORIZATION_URI: http://localhost:8080/realms/helpdesk-realm/protocol/openid-connect/auth
+      KEYCLOAK_TOKEN_URI: http://keycloak:8080/realms/helpdesk-realm/protocol/openid-connect/token
+      KEYCLOAK_USER_INFO_URI: http://keycloak:8080/realms/helpdesk-realm/protocol/openid-connect/userinfo
+    ports:
+      - "127.0.0.1:8084:8084"
     depends_on:
       helpdesk-postgres:
         condition: service_healthy
@@ -9179,6 +10588,8 @@ volumes:
         <lombok-mapstruct-binding.version>0.2.0</lombok-mapstruct-binding.version>
         <grpc.version>1.68.1</grpc.version>
         <protobuf.version>3.25.5</protobuf.version>
+        <resilience4j.version>2.3.0</resilience4j.version>
+        <shedlock.version>6.3.1</shedlock.version>
     </properties>
 
     <modules>
@@ -9220,93 +10631,123 @@ volumes:
 </project>
 
 === FILE: .\README.md ===
-# Лабораторна робота 9: міжсервісна взаємодія через HTTP та gRPC
+# Лабораторна робота №10: Resilience
 
 ## Мета роботи
 
-Реалізувати компактну, ізольовану та добре протестовану міжсервісну взаємодію між `helpdesk-system` (сервіс A) та `user-service` (сервіс B) за принципом «Порти й Адаптери», забезпечивши:
-- незалежність бізнес-логіки від протоколу передачі даних (`HTTP` або `gRPC`);
-- можливість перемикання транспорту через конфігурацію з обов’язковою fail-fast перевіркою на старті;
-- явні тайм-аути та граничні терміни виконання (`deadline`);
-- уніфіковану обробку транспортних помилок із трансформацією у HTTP-статуси `404` та `503`.
+Забезпечити відмовостійкість мікросервісної взаємодії (`helpdesk-system` → `user-service`), захист від дублювання даних при повторних клієнтських запитах та координацію запланованих завдань у багатоінстансному середовищі:
+- ізолювати виклики до `user-service` за допомогою патернів **Retry**, **Circuit Breaker** та **Fallback** (Resilience4j) без змін у бізнес-логіці сервісів і контролерів;
+- реалізувати механізм **Idempotency-Key** для безпечного повторення запиту створення заявки (`POST /api/tickets`);
+- захистити `@Scheduled`-завдання розподіленим блокуванням у PostgreSQL за допомогою **ShedLock**, щоб у кластері з кількох інстансів завдання виконувалося лише на одному вузлі.
 
 ## Структура проєкту
 
-Кореневий Maven-проєкт об’єднує чотири модулі:
-
 - `user-grpc-contract` — спільний модуль Protobuf/gRPC-контрактів;
-- `helpdesk-system` — сервіс заявок і категорій (HTTP-порт `8081`);
+- `helpdesk-system` — сервіс заявок і категорій (основний порт `8081`, додатковий інстанс `helpdesk-system-2` на порту `8084` у профілі `ha`);
 - `user-service` — сервіс користувачів (HTTP-порт `8082`, gRPC-порт `9092`);
 - `notification-service` — сервіс сповіщень та обробки подій RabbitMQ (порт `8083`).
 
-Бізнес-сервіси, як і раніше, не залежать від коду один одного. І `helpdesk-system`, і `user-service` підключають лише модуль контрактів `user-grpc-contract`.
+---
 
-## Три бізнес-дії та порти
+## 1. Resilience4j для міжсервісної взаємодії
 
-Визначено три сценарії, у яких `helpdesk-system` запитує дані в `user-service`:
+### Архітектура (Decorator Pattern)
 
-1. **Пошук користувача за ID** (`UserByIdLookup#getById`) — перевірка виконавця та збагачення заявок іменами автора й виконавця у `TicketServiceImpl`.
-2. **Пошук користувача за іменем** (`UserByUsernameLookup#getByUsername`) — визначення ID автора під час створення заявки у `TicketServiceImpl`.
-3. **Отримання списку користувачів** (`UsersDirectoryLookup#getAll`) — заповнення списку доступних виконавців у UI-формі (`TicketWebController`).
+Усі три бізнес-дії звернення до `user-service` (`UserByIdLookup#getById`, `UserByUsernameLookup#getByUsername`, `UsersDirectoryLookup#getAll`) огорнуті декоратором `ResilientUserLookupDecorator`:
+- Декоратор реалізує всі три порт-інтерфейси та реєструється як `@Primary` бін у `ResilientUserClientConfig`, огортаючи активний транспортний адаптер (`HttpUserLookupAdapter` або `GrpcUserLookupAdapter`).
+- Сервіси (`TicketServiceImpl`) та контролери (`TicketWebController`) залишаються незмінними і не містять залежностей чи анотацій Resilience4j.
 
-Контролери та сервіси працюють виключно з цими трьома інтерфейсами-портами та DTO `UserReference(Long id, String username)`, не знаючи, яким саме транспортом виконується виклик.
+### Налаштовані механізми
 
-## Контракт gRPC (`user-grpc-contract`)
+1. **Порядок аспектів:**
+  - `circuit-breaker-aspect-order: 1` (зовнішній шар);
+  - `retry-aspect-order: 2` (внутрішній шар).
+    Завдяки такому порядку при розімкненому вимикачі запит одразу потрапляє у fallback без повторних спроб і без звернення до `user-service`.
 
-Контракт описано у файлі `user-grpc-contract/src/main/proto/user_service.proto` (сервіс `UserLookupGrpcService` з методами `GetAllUsers`, `GetUserById`, `GetUserByUsername`).
-Java-класи та gRPC-заглушки генеруються автоматично під час збірки (`protobuf-maven-plugin` + `protoc-gen-grpc-java`) у каталог `target/generated-sources/protobuf` і не зберігаються в Git.
+2. **Retry:**
+  - застосовується **лише** до тимчасових помилок (`RemoteServiceUnavailableException`);
+  - `ResourceNotFoundException` (`404`) додано до `ignore-exceptions` і повторно не виконується.
 
-## Реалізація адаптерів і сервера
+3. **Circuit Breaker:**
+  - відстежує `RemoteServiceUnavailableException` (`record-exceptions`), ігнорує `ResourceNotFoundException` (`ignore-exceptions`);
+  - після досягнення порогу відмов переходить у стан `OPEN`, блокує виклики до `user-service`, після завершення очікування переходить у `HALF_OPEN` для пробних запитів і повертається в `CLOSED` при успішній роботі.
 
-### HTTP-адаптер (`helpdesk-system`)
-- Декларативний клієнт `UserHttpExchangeClient` побудовано на основі Spring `@HttpExchange` / `@GetExchange` поверх `RestClient` та `HttpServiceProxyFactory` (`UserHttpClientConfig`).
-- Через `SimpleClientHttpRequestFactory` явно задано `connect-timeout` і `read-timeout`.
-- Заголовок `X-Internal-Token` автоматично додається до кожного запиту.
-- `HttpUserLookupAdapter` реалізує всі три порти.
+4. **Fallback та обробка винятків:**
+  - коли автоматичний вимикач у стані `OPEN` (`CallNotPermittedException`), fallback генерує власний виняток `UserServiceCircuitOpenException` (окремий від `RemoteServiceUnavailableException`);
+  - `GlobalExceptionHandler` перехоплює `UserServiceCircuitOpenException` і повертає HTTP **`503 Service Unavailable`** із повідомленням причини.
 
-### gRPC-сервер (`user-service`)
-- `UserGrpcService` обробляє RPC-запити; у разі відсутності користувача повертає gRPC-статус `NOT_FOUND`, для некоректних аргументів — `INVALID_ARGUMENT`.
-- `InternalTokenGrpcInterceptor` перевіряє `X-Internal-Token` у gRPC-метаданих (`UNAUTHENTICATED` при невалідному токені).
-- `UserGrpcServerLifecycle` (`SmartLifecycle`) запускає та коректно зупиняє gRPC-сервер разом із Spring-контекстом на порту з конфігурації (`grpc.server.port`). За замовчуванням gRPC-сервер вимкнено (`grpc.server.enabled=false`).
+5. **Логування подій (`ResilienceEventLoggingConfig`):**
+  - реєструє слухачі на `RetryRegistry` (`onRetry`, `onError`, `onSuccess`) — окремий запис у логах для кожної повторної спроби;
+  - реєструє слухачі на `CircuitBreakerRegistry` (`onStateTransition`, `onCallNotPermitted`) — окремий запис для кожного переходу стану вимикача (`CLOSED -> OPEN -> HALF_OPEN -> CLOSED`).
 
-### gRPC-адаптер (`helpdesk-system`)
-- `UserGrpcClientConfig` створює `ManagedChannel` за хостом і портом із конфігурації (із закриттям при зупинці контексту) та додає `X-Internal-Token` у метадані.
-- `GrpcUserLookupAdapter` реалізує всі три порти та на **кожний окремий RPC-виклик** встановлює `deadline` через `.withDeadlineAfter(...)`.
+### Параметри конфігурації (`helpdesk-system/src/main/resources/application.yml`)
 
-## Вибір транспорту (Fail-Fast) та обробка помилок
-
-- Вибір адаптера визначається властивістю `services.user.transport` (`http` або `grpc`) через `UserClientTransportProperties` та `@ConditionalOnProperty`.
-- Якщо вказано невідоме або порожнє значення, застосунок **завершує запуск з помилкою конфігурації** замість мовчазного вибору адаптера за замовчуванням.
-- Обидва адаптери повністю ізолюють транспортні винятки (`RestClientException`, `RestClientResponseException`, `StatusRuntimeException`):
-    - HTTP `404` / gRPC `NOT_FOUND` -> `ResourceNotFoundException` -> HTTP `404 Not Found` у `GlobalExceptionHandler`;
-    - відмова з’єднання, тайм-аут, `DEADLINE_EXCEEDED`, HTTP `5xx`, не-404 помилки або інші gRPC-статуси -> `RemoteServiceUnavailableException` -> HTTP `503 Service Unavailable` у `GlobalExceptionHandler`.
-
-## Конфігурація
-
-### `helpdesk-system` (`application.properties`)
-| Властивість | Змінна оточення | Локальне значення за замовчуванням |
+| Компонент | Параметр | Значення |
 |---|---|---|
-| `services.user.transport` | `USER_SERVICE_TRANSPORT` | `http` |
-| `services.user.base-url` | `USER_SERVICE_URL` / `SERVICES_USER_BASE_URL` | `http://localhost:8082` |
-| `services.user.http.connect-timeout` | `USER_SERVICE_HTTP_CONNECT_TIMEOUT` | `2s` |
-| `services.user.http.read-timeout` | `USER_SERVICE_HTTP_READ_TIMEOUT` | `4s` |
-| `services.user.grpc.host` | `USER_SERVICE_GRPC_HOST` | `localhost` |
-| `services.user.grpc.port` | `USER_SERVICE_GRPC_PORT` | `9092` |
-| `services.user.grpc.deadline` | `USER_SERVICE_GRPC_DEADLINE` | `3s` |
+| `resilience4j.retry` (`userService`) | `max-attempts` | `3` |
+| `resilience4j.retry` (`userService`) | `wait-duration` | `500ms` |
+| `resilience4j.circuitbreaker` (`userService`) | `sliding-window-type` | `COUNT_BASED` |
+| `resilience4j.circuitbreaker` (`userService`) | `sliding-window-size` | `6` |
+| `resilience4j.circuitbreaker` (`userService`) | `minimum-number-of-calls` | `4` |
+| `resilience4j.circuitbreaker` (`userService`) | `failure-rate-threshold` | `50` |
+| `resilience4j.circuitbreaker` (`userService`) | `wait-duration-in-open-state` | `15s` |
+| `resilience4j.circuitbreaker` (`userService`) | `permitted-number-of-calls-in-half-open-state` | `2` |
 
-### `user-service` (`application.yml`)
-| Властивість | Змінна оточення | Локальне значення за замовчуванням |
-|---|---|---|
-| `grpc.server.enabled` | `USER_GRPC_SERVER_ENABLED` | `false` |
-| `grpc.server.port` | `USER_GRPC_SERVER_PORT` | `9092` |
+---
 
-У `docker-compose.yml` для `user-service` gRPC-сервер вмикається (`USER_GRPC_SERVER_ENABLED=true`), а `helpdesk-system` використовує `user-service:8082` (REST) і `user-service:9092` (gRPC) з перемиканням через `USER_SERVICE_TRANSPORT`.
+## 2. Ключ ідемпотентності (`Idempotency-Key`)
 
-## Запуск
+- **Захищений ендпоінт:** `POST /api/tickets` із HTTP-заголовком `Idempotency-Key`.
+- **Зберігання в БД:** міграція Liquibase `008-create-idempotency-record-table.yaml` створює таблицю `idempotency_record` з унікальним обмеженням `uq_idempotency_username_key` на пару `(username, idempotency_key)`.
+- **Реалізація:**
+  - `IdempotencyFilter` (підключений у `SecurityConfig` після `AuthorizationFilter`, із вимкненою подвійною servlet-реєстрацією через `FilterRegistrationBean`);
+  - `IdempotencyServiceImpl` та `IdempotencyRecordRepository`.
+- **Правила роботи:**
+  - перший запит користувача з новим `Idempotency-Key` виконується стандартно, а статус і тіло відповіді зберігаються в БД (якщо `httpStatus < 500`);
+  - повторний запит того самого користувача з тим самим `Idempotency-Key` одразу повертає збережену відповідь (із заголовком `X-Idempotent-Replay: true`) без повторного створення заявки;
+  - однаковий `Idempotency-Key` від двох різних користувачів обробляється як два незалежні запити;
+  - відповіді зі статусом **`5xx`** не зберігаються, дозволяючи клієнту безпечно повторити запит;
+  - запити без заголовка `Idempotency-Key` працюють у звичному режимі.
 
-Переконайтеся, що файл `.env` у корені проєкту заповнений, після чого перевірте конфігурацію та запустіть систему:
+---
 
+## 3. Розподілене блокування запланованого завдання (`ShedLock`)
+
+- **Таблиця блокувань:** міграція Liquibase `009-create-shedlock-table.yaml` створює таблицю `shedlock` (`name`, `lock_until`, `locked_at`, `locked_by`).
+- **Конфігурація (`ShedLockConfig`):** вмикає `@EnableScheduling` та `@EnableSchedulerLock`, використовує `JdbcTemplateLockProvider` з `.usingDbTime()`.
+- **Запланований метод (`TicketPulseScheduledTask#logActiveTicketsPulse`):**
+  - запускається за розкладом `fixedRateString = ${app.scheduling.heartbeat-fixed-delay:PT15S}`;
+  - захищений анотацією `@SchedulerLock(name = "ticketPulseScheduledTask", lockAtMostFor = "PT30S", lockAtLeastFor = "PT10S")` та перевіркою `LockAssert.assertLocked()`;
+  - виводить у лог ідентифікатор інстансу (`app.instance-id`) та поточну кількість заявок у статусах `NEW` і `IN_PROGRESS`.
+
+---
+
+## Запуск і перевірка
+
+### 1. Запуск тестів
 ```powershell
-docker compose config -q
-docker compose up -d --build
+mvn clean test
+```
+Покриття включає unit- і Spring-тести для `ResilientUserLookupDecorator`, `ResilienceEventLoggingConfig`, `GlobalExceptionHandler`, `IdempotencyServiceImpl`, `IdempotencyFilter` та `TicketPulseScheduledTask` / `ShedLockConfig`.
+
+### 2. Запуск двох інстансів `helpdesk-system` у Docker Compose
+Переконайтеся, що файл `.env` заповнений, та запустіть систему з профілем `ha` (піднімає `helpdesk-system` на `8081` і `helpdesk-system-2` на `8084` із спільною БД `helpdesk-postgres`):
+```powershell
+docker compose --profile ha up -d --build
+```
+
+Перегляд логів обох інстансів для перевірки `ShedLock`:
+```powershell
+docker compose logs -f helpdesk-system helpdesk-system-2
+```
+У логах запис `[ShedLock] Instance '...' checked active tickets...` з’являтиметься лише на одному інстансі за цикл.
+
+Перевірка стану блокування в БД:
+```powershell
+docker compose exec helpdesk-postgres psql -U helpdesk_user -d helpdesk_db -c "SELECT * FROM shedlock;"
+```
+
+### 3. Перевірка `Idempotency-Key` і `Resilience4j`
+- Повторний `POST /api/tickets` з тим самим `Authorization: Bearer <TOKEN>` і `Idempotency-Key: <KEY>` повертає ту саму збережену відповідь без створення дубліката в таблиці `ticket`.
+- Зупинка `user-service` (`docker compose stop user-service`) під час звернень до `/api/tickets` демонструє в логах спроби `Retry`, перехід `CircuitBreaker` у `OPEN`, відповіді `503` із повідомленням про розімкнений вимикач (та відсутність збереження `5xx` у `idempotency_record`), а після запуску `docker compose start user-service` — автоматичне відновлення через `HALF_OPEN` до `CLOSED`.
 

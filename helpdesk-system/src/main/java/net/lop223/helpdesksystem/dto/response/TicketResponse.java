@@ -26,5 +26,7 @@ public class TicketResponse {
     private String assignedToUsername;
 
     private LocalDateTime createdAt;
+    private String createdBy;
     private LocalDateTime updatedAt;
+    private String updatedBy;
 }

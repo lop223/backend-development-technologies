@@ -2,7 +2,7 @@ package net.lop223.userservice.controller;
 
 import jakarta.validation.Valid;
 import net.lop223.userservice.dto.request.AppUserRequest;
-import net.lop223.userservice.dto.request.AppUserResponse;
+import net.lop223.userservice.dto.response.AppUserResponse;
 import net.lop223.userservice.service.AppUserService;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;

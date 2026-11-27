@@ -51,3 +51,28 @@ databaseChangeLog:
                 ('agent1', 'agent1@helpdesk.local', 'Helpdesk Agent', 'AGENT', CURRENT_TIMESTAMP),
                 ('user1', 'user1@helpdesk.local', 'Helpdesk User', 'USER', CURRENT_TIMESTAMP)
               ON CONFLICT (username) DO NOTHING;
+  - changeSet:
+      id: user-service-003-add-audit-columns
+      author: lop223
+      changes:
+        - addColumn:
+            tableName: app_user
+            columns:
+              - column:
+                  name: created_by
+                  type: VARCHAR(100)
+                  defaultValue: "SYSTEM"
+                  constraints:
+                    nullable: false
+              - column:
+                  name: updated_at
+                  type: TIMESTAMP
+                  defaultValueComputed: CURRENT_TIMESTAMP
+                  constraints:
+                    nullable: false
+              - column:
+                  name: updated_by
+                  type: VARCHAR(100)
+                  defaultValue: "SYSTEM"
+                  constraints:
+                    nullable: false

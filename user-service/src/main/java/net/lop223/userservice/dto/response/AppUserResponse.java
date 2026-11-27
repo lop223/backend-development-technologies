@@ -11,8 +11,22 @@ public record AppUserResponse(
         String email,
         String fullName,
         Role role,
-        LocalDateTime createdAt
+        LocalDateTime createdAt,
+        String createdBy,
+        LocalDateTime updatedAt,
+        String updatedBy
 ) {
+    public AppUserResponse(
+            Long id,
+            String username,
+            String email,
+            String fullName,
+            Role role,
+            LocalDateTime createdAt
+    ) {
+        this(id, username, email, fullName, role, createdAt, null, null, null);
+    }
+
     public static AppUserResponse from(AppUser user) {
         return new AppUserResponse(
                 user.getId(),
@@ -20,7 +34,10 @@ public record AppUserResponse(
                 user.getEmail(),
                 user.getFullName(),
                 user.getRole(),
-                user.getCreatedAt()
+                user.getCreatedAt(),
+                user.getCreatedBy(),
+                user.getUpdatedAt(),
+                user.getUpdatedBy()
         );
     }
 }

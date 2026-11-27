@@ -1,0 +1,52 @@
+databaseChangeLog:
+  - changeSet:
+      id: 010-add-audit-columns-category
+      author: lop223
+      changes:
+        - addColumn:
+            tableName: category
+            columns:
+              - column:
+                  name: created_at
+                  type: TIMESTAMP
+                  defaultValueComputed: CURRENT_TIMESTAMP
+                  constraints:
+                    nullable: false
+              - column:
+                  name: created_by
+                  type: VARCHAR(100)
+                  defaultValue: "SYSTEM"
+                  constraints:
+                    nullable: false
+              - column:
+                  name: updated_at
+                  type: TIMESTAMP
+                  defaultValueComputed: CURRENT_TIMESTAMP
+                  constraints:
+                    nullable: false
+              - column:
+                  name: updated_by
+                  type: VARCHAR(100)
+                  defaultValue: "SYSTEM"
+                  constraints:
+                    nullable: false
+
+  - changeSet:
+      id: 010-add-audit-columns-ticket
+      author: lop223
+      changes:
+        - addColumn:
+            tableName: ticket
+            columns:
+              - column:
+                  name: created_by
+                  type: VARCHAR(100)
+                  defaultValue: "SYSTEM"
+                  constraints:
+                    nullable: false
+              - column:
+                  name: updated_by
+                  type: VARCHAR(100)
+                  defaultValue: "SYSTEM"
+                  constraints:
+                    nullable: false

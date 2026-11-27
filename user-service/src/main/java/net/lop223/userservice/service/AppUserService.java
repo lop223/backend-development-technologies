@@ -1,7 +1,7 @@
 package net.lop223.userservice.service;
 
 import net.lop223.userservice.dto.request.AppUserRequest;
-import net.lop223.userservice.dto.request.AppUserResponse;
+import net.lop223.userservice.dto.response.AppUserResponse;
 
 import java.util.List;
 

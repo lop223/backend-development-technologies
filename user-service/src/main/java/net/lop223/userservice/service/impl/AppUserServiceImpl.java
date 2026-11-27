@@ -1,7 +1,7 @@
 package net.lop223.userservice.service.impl;
 
 import net.lop223.userservice.dto.request.AppUserRequest;
-import net.lop223.userservice.dto.request.AppUserResponse;
+import net.lop223.userservice.dto.response.AppUserResponse;
 import net.lop223.userservice.entity.AppUser;
 import net.lop223.userservice.repository.AppUserRepository;
 import net.lop223.userservice.service.AppUserService;

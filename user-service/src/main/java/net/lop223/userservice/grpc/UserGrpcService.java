@@ -9,7 +9,7 @@ import net.lop223.usercontract.grpc.GetUserByIdRequest;
 import net.lop223.usercontract.grpc.GetUserByUsernameRequest;
 import net.lop223.usercontract.grpc.UserLookupGrpcServiceGrpc;
 import net.lop223.usercontract.grpc.UserMessage;
-import net.lop223.userservice.dto.request.AppUserResponse;
+import net.lop223.userservice.dto.response.AppUserResponse;
 import net.lop223.userservice.service.AppUserService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
