@@ -1,4 +1,4 @@
-package net.lop223.userservice.dto.request;
+package net.lop223.userservice.dto.response;
 
 import net.lop223.userservice.entity.AppUser;
 import net.lop223.userservice.utils.enums.Role;

@@ -1,119 +1,137 @@
-# Лабораторна робота №10: Resilience
+# Лабораторна робота №11: Auditing
 
 ## Мета роботи
 
-Забезпечити відмовостійкість мікросервісної взаємодії (`helpdesk-system` → `user-service`), захист від дублювання даних при повторних клієнтських запитах та координацію запланованих завдань у багатоінстансному середовищі:
-- ізолювати виклики до `user-service` за допомогою патернів **Retry**, **Circuit Breaker** та **Fallback** (Resilience4j) без змін у бізнес-логіці сервісів і контролерів;
-- реалізувати механізм **Idempotency-Key** для безпечного повторення запиту створення заявки (`POST /api/tickets`);
-- захистити `@Scheduled`-завдання розподіленим блокуванням у PostgreSQL за допомогою **ShedLock**, щоб у кластері з кількох інстансів завдання виконувалося лише на одному вузлі.
-
-## Структура проєкту
-
-- `user-grpc-contract` — спільний модуль Protobuf/gRPC-контрактів;
-- `helpdesk-system` — сервіс заявок і категорій (основний порт `8081`, додатковий інстанс `helpdesk-system-2` на порту `8084` у профілі `ha`);
-- `user-service` — сервіс користувачів (HTTP-порт `8082`, gRPC-порт `9092`);
-- `notification-service` — сервіс сповіщень та обробки подій RabbitMQ (порт `8083`).
+Забезпечити прозорий аудит змін даних, повне версіонування сутностей та безпечний пакетний імпорт довідників у системі Helpdesk:
+- відстежувати автора і час створення/оновлення трьох основних сутностей (`Ticket`, `Category`, `AppUser`) через **Spring Data JPA Auditing** та `AuditorAware` із `SecurityContext` (з коректною обробкою відсутності користувача);
+- зберігати повну історію версій сутностей через **Hibernate Envers** із кастомною таблицею ревізій `revinfo` (номер, час, автор), виключенням менш цінного поля через `@NotAudited` та REST-ендпоінтами перегляду історії для `ADMIN`;
+- реалізувати **chunk-oriented Spring Batch job** імпорту категорій із CSV з перевіркою правил, створенням/оновленням/фільтрацією незмінених рядків, лімітом пропусків (skip) із логуванням номера рядка та причини, власною технічною identity імпорту, захистом від дублікатів (`409 Conflict` + параметр `force`) та захистом імені файлу від path traversal;
+- керувати схемою таблиць аудиту, Envers, Spring Batch і тригерного версіонування виключно через міграції **Liquibase**;
+- (* бонус) реалізувати версіонування сутностей на рівні PostgreSQL за допомогою PL/pgSQL-функції та тригерів.
 
 ---
 
-## 1. Resilience4j для міжсервісної взаємодії
+## 1. Spring Data JPA Auditing (`createdAt`, `createdBy`, `updatedAt`, `updatedBy`)
 
-### Архітектура (Decorator Pattern)
-
-Усі три бізнес-дії звернення до `user-service` (`UserByIdLookup#getById`, `UserByUsernameLookup#getByUsername`, `UsersDirectoryLookup#getAll`) огорнуті декоратором `ResilientUserLookupDecorator`:
-- Декоратор реалізує всі три порт-інтерфейси та реєструється як `@Primary` бін у `ResilientUserClientConfig`, огортаючи активний транспортний адаптер (`HttpUserLookupAdapter` або `GrpcUserLookupAdapter`).
-- Сервіси (`TicketServiceImpl`) та контролери (`TicketWebController`) залишаються незмінними і не містять залежностей чи анотацій Resilience4j.
-
-### Налаштовані механізми
-
-1. **Порядок аспектів:**
-  - `circuit-breaker-aspect-order: 1` (зовнішній шар);
-  - `retry-aspect-order: 2` (внутрішній шар).
-    Завдяки такому порядку при розімкненому вимикачі запит одразу потрапляє у fallback без повторних спроб і без звернення до `user-service`.
-
-2. **Retry:**
-  - застосовується **лише** до тимчасових помилок (`RemoteServiceUnavailableException`);
-  - `ResourceNotFoundException` (`404`) додано до `ignore-exceptions` і повторно не виконується.
-
-3. **Circuit Breaker:**
-  - відстежує `RemoteServiceUnavailableException` (`record-exceptions`), ігнорує `ResourceNotFoundException` (`ignore-exceptions`);
-  - після досягнення порогу відмов переходить у стан `OPEN`, блокує виклики до `user-service`, після завершення очікування переходить у `HALF_OPEN` для пробних запитів і повертається в `CLOSED` при успішній роботі.
-
-4. **Fallback та обробка винятків:**
-  - коли автоматичний вимикач у стані `OPEN` (`CallNotPermittedException`), fallback генерує власний виняток `UserServiceCircuitOpenException` (окремий від `RemoteServiceUnavailableException`);
-  - `GlobalExceptionHandler` перехоплює `UserServiceCircuitOpenException` і повертає HTTP **`503 Service Unavailable`** із повідомленням причини.
-
-5. **Логування подій (`ResilienceEventLoggingConfig`):**
-  - реєструє слухачі на `RetryRegistry` (`onRetry`, `onError`, `onSuccess`) — окремий запис у логах для кожної повторної спроби;
-  - реєструє слухачі на `CircuitBreakerRegistry` (`onStateTransition`, `onCallNotPermitted`) — окремий запис для кожного переходу стану вимикача (`CLOSED -> OPEN -> HALF_OPEN -> CLOSED`).
-
-### Параметри конфігурації (`helpdesk-system/src/main/resources/application.yml`)
-
-| Компонент | Параметр | Значення |
-|---|---|---|
-| `resilience4j.retry` (`userService`) | `max-attempts` | `3` |
-| `resilience4j.retry` (`userService`) | `wait-duration` | `500ms` |
-| `resilience4j.circuitbreaker` (`userService`) | `sliding-window-type` | `COUNT_BASED` |
-| `resilience4j.circuitbreaker` (`userService`) | `sliding-window-size` | `6` |
-| `resilience4j.circuitbreaker` (`userService`) | `minimum-number-of-calls` | `4` |
-| `resilience4j.circuitbreaker` (`userService`) | `failure-rate-threshold` | `50` |
-| `resilience4j.circuitbreaker` (`userService`) | `wait-duration-in-open-state` | `15s` |
-| `resilience4j.circuitbreaker` (`userService`) | `permitted-number-of-calls-in-half-open-state` | `2` |
+- **Охоплені сутності:**
+  - `Ticket` та `Category` (`helpdesk-system`, спільний `@MappedSuperclass` `AuditableEntity` з `@EntityListeners(AuditingEntityListener.class)`);
+  - `AppUser` (`user-service`, `@EntityListeners(AuditingEntityListener.class)`).
+- **Отримання користувача (`SpringSecurityAuditorAware`):**
+  - зчитує `Authentication` із `SecurityContextHolder`;
+  - для REST API (`Jwt`) використовує claim `preferred_username`, для Web UI (`OidcUser`) — `preferredUsername`, для технічних/batch-токенів — `Authentication#getName()`;
+  - якщо `Authentication` відсутня (`null`), неавтентифікована або є `AnonymousAuthenticationToken`, повертається технічне значення **`SYSTEM`** (це запобігає появі `null` або `"anonymousUser"` під час роботи Quartz/ShedLock-завдань чи системних операцій).
+- **Конфігурація:** `@EnableJpaAuditing(auditorAwareRef = "auditorProvider")` винесено в окремий клас `JpaAuditingConfig` (без прив’язки до `@SpringBootApplication`), щоб не ламати web-slice тести.
 
 ---
 
-## 2. Ключ ідемпотентності (`Idempotency-Key`)
+## 2. Історія змін через Hibernate Envers та `@NotAudited`
 
-- **Захищений ендпоінт:** `POST /api/tickets` із HTTP-заголовком `Idempotency-Key`.
-- **Зберігання в БД:** міграція Liquibase `008-create-idempotency-record-table.yaml` створює таблицю `idempotency_record` з унікальним обмеженням `uq_idempotency_username_key` на пару `(username, idempotency_key)`.
-- **Реалізація:**
-  - `IdempotencyFilter` (підключений у `SecurityConfig` після `AuthorizationFilter`, із вимкненою подвійною servlet-реєстрацією через `FilterRegistrationBean`);
-  - `IdempotencyServiceImpl` та `IdempotencyRecordRepository`.
-- **Правила роботи:**
-  - перший запит користувача з новим `Idempotency-Key` виконується стандартно, а статус і тіло відповіді зберігаються в БД (якщо `httpStatus < 500`);
-  - повторний запит того самого користувача з тим самим `Idempotency-Key` одразу повертає збережену відповідь (із заголовком `X-Idempotent-Replay: true`) без повторного створення заявки;
-  - однаковий `Idempotency-Key` від двох різних користувачів обробляється як два незалежні запити;
-  - відповіді зі статусом **`5xx`** не зберігаються, дозволяючи клієнту безпечно повторити запит;
-  - запити без заголовка `Idempotency-Key` працюють у звичному режимі.
-
----
-
-## 3. Розподілене блокування запланованого завдання (`ShedLock`)
-
-- **Таблиця блокувань:** міграція Liquibase `009-create-shedlock-table.yaml` створює таблицю `shedlock` (`name`, `lock_until`, `locked_at`, `locked_by`).
-- **Конфігурація (`ShedLockConfig`):** вмикає `@EnableScheduling` та `@EnableSchedulerLock`, використовує `JdbcTemplateLockProvider` з `.usingDbTime()`.
-- **Запланований метод (`TicketPulseScheduledTask#logActiveTicketsPulse`):**
-  - запускається за розкладом `fixedRateString = ${app.scheduling.heartbeat-fixed-delay:PT15S}`;
-  - захищений анотацією `@SchedulerLock(name = "ticketPulseScheduledTask", lockAtMostFor = "PT30S", lockAtLeastFor = "PT10S")` та перевіркою `LockAssert.assertLocked()`;
-  - виводить у лог ідентифікатор інстансу (`app.instance-id`) та поточну кількість заявок у статусах `NEW` і `IN_PROGRESS`.
+- **Ревізії (`AuditRevisionEntity` + `AuditRevisionListener`):**
+  - таблиця `revinfo` зберігає `rev` (номер ревізії), `revtstmp` (час ревізії) та `username` (автор ревізії, отриманий через `SpringSecurityAuditorAware`).
+- **Таблиці історії:** `category_aud`, `ticket_aud` (`helpdesk-system`) та `app_user_aud` (`user-service`), створені міграціями Liquibase (`011-create-envers-tables.yaml` та `user-service-004-create-envers-tables`). Увімкнено `org.hibernate.envers.store_data_at_delete=true`, щоб фіксувати стан сутності навіть при видаленні (`DEL`).
+- **Виключене поле (`@NotAudited`):**
+  - виключено поле **`updatedAt`** у `AuditableEntity` та `AppUser`;
+  - **обґрунтування:** кожна ревізія в `revinfo` вже містить точну мітку часу `revtstmp`, тому дублювати `updated_at` в таблицях `*_aud` при кожній зміні недоцільно з погляду обсягу БД та інформаційної цінності. Водночас в основних таблицях `updated_at` збережено для швидких поточних запитів.
+- **Ендпоінти перегляду історії (лише для `ADMIN`):**
+  - `GET /api/tickets/{id}/history` (`helpdesk-system`)
+  - `GET /api/categories/{id}/history` (`helpdesk-system`)
+  - `GET /api/users/{id}/history` (`user-service`)
 
 ---
 
-## Запуск і перевірка
+## 3. Chunk-oriented Spring Batch імпорт CSV (`CategoryImportJobConfig`)
+
+### Архітектура та конфігурація
+- **Схема Spring Batch:** створена Liquibase-міграцією `012-create-spring-batch-tables.sql`, у `application.properties` задано `spring.batch.jdbc.initialize-schema=never` та `spring.batch.job.enabled=false`.
+- **Параметри конфігурації (`application.properties`):**
+  - `app.batch.category-import.chunk-size=5`
+  - `app.batch.category-import.skip-limit=10`
+  - `app.batch.category-import.storage-dir=${java.io.tmpdir}/helpdesk-imports`
+  - `spring.servlet.multipart.max-file-size=20MB`, `spring.servlet.multipart.max-request-size=20MB`
+- **Етапи чанку:**
+  1. **Reader (`FlatFileItemReader<CategoryCsvRow>`):** `@StepScope`, читає завантажений CSV-файл, пропускає заголовок (`linesToSkip=1`), зберігає номер рядка у `CategoryCsvRow`.
+  2. **Processor (`CategoryImportProcessor`):**
+    - перевіряє правила (`name` не порожній, `<= 100` символів; `description` `<= 500` символів; при порушенні кидає `InvalidCsvRowException` із номером рядка);
+    - нову категорію створює;
+    - наявну категорію зі зміненим описом оновлює;
+    - незмінену категорію відфільтровує (повертає `null`, збільшуючи `filterCount`).
+  3. **Writer:** у межах чанку дедуплікує записи за `name` та зберігає через `CategoryRepository#saveAll`.
+- **Skip з лімітом та логуванням (`CategoryImportSkipListener`):**
+  - пропускає помилки парсингу (`FlatFileParseException`) і помилки валідації (`InvalidCsvRowException`) у межах `skipLimit`;
+  - кожен пропуск логується із зазначенням фази (`READ`/`PROCESS`/`WRITE`), **номера рядка CSV** та **причини**.
+- **Власна identity імпорту (`BatchAuditIdentityListener`):**
+  - перед виконанням кроку встановлює в `SecurityContextHolder` технічну автентифікацію **`batch-import`** (`ROLE_BATCH_IMPORT`), а після завершення відновлює контекст;
+  - завдяки цьому в колонках `created_by`/`updated_by` та в `revinfo.username` фіксується, що зміну виконав саме пакетний імпорт, а не людина.
+
+### REST API імпорту (лише `ADMIN`)
+- `POST /api/imports/categories` (`multipart/form-data`, поля `file` та опціональне `force=false`):
+  - запускає job асинхронно (`asyncJobLauncher` на базі `TaskExecutorJobLauncher`) і одразу повертає **`202 Accepted`** із `executionId`;
+  - обчислює SHA-256 вмісту файлу як ідентифікуючий `JobParameter` — повторне завантаження того самого файлу при `force=false` відхиляється зі статусом **`409 Conflict`**; при `force=true` додається унікальний `reimportRunId` для свідомого повторного запуску;
+  - `ImportFileStorageService` захищає ім'я файлу від **path traversal** (заборона `..`, `/`, `\`, `:`, null-байтів, суворий allow-list `<name>.csv` і перевірка `targetPath.startsWith(baseDir)`).
+- `GET /api/imports/categories/{executionId}`:
+  - повертає статус виконання (`STARTING`, `STARTED`, `COMPLETED`, `FAILED`) та лічильники **`readCount`**, **`writeCount`**, **`filterCount`**, **`skipCount`**.
+
+---
+
+## 4. (* Бонус) Версіонування сутностей на рівні PostgreSQL
+
+- Міграція `013-create-db-trigger-versioning.sql` створює:
+  - таблицю `entity_db_version_history` (`table_name`, `entity_id`, `version_number`, `operation`, `changed_at`, `changed_by`, `db_user`, `old_data JSONB`, `new_data JSONB`);
+  - PL/pgSQL-функцію `fn_track_entity_db_version()` з `pg_advisory_xact_lock` для безпечного інкременту `version_number`;
+  - тригери `trg_ticket_db_version` та `trg_category_db_version` (`AFTER INSERT OR UPDATE OR DELETE`).
+- Доступний read-only ендпоінт для `ADMIN`: `GET /api/db-versions/{tableName}/{entityId}` (`tableName` ∈ `{ticket, category}`).
+
+---
+
+## Перевірка та запуск
 
 ### 1. Запуск тестів
 ```powershell
 mvn clean test
 ```
-Покриття включає unit- і Spring-тести для `ResilientUserLookupDecorator`, `ResilienceEventLoggingConfig`, `GlobalExceptionHandler`, `IdempotencyServiceImpl`, `IdempotencyFilter` та `TicketPulseScheduledTask` / `ShedLockConfig`.
+Покриття включає тести для:
+- `SpringSecurityAuditorAware` (`Jwt`, `OidcUser`, `batch-import`, відсутність користувача / `AnonymousAuthenticationToken` -> `SYSTEM`);
+- `AuditHistoryController` та наявності `@NotAudited` на `updatedAt`;
+- `CategoryImportProcessor`, `CategoryCsvReaderTest`, `BatchAuditIdentityListener`, `ImportFileStorageService` (path traversal), `CategoryImportService` (`409` та `force=true`, лічильники), `CategoryImportController` (`202`, `409`, `400`);
+- `DbVersionHistoryController`.
 
-### 2. Запуск двох інстансів `helpdesk-system` у Docker Compose
-Переконайтеся, що файл `.env` заповнений, та запустіть систему з профілем `ha` (піднімає `helpdesk-system` на `8081` і `helpdesk-system-2` на `8084` із спільною БД `helpdesk-postgres`):
+### 2. Перевірка в Docker Compose
 ```powershell
-docker compose --profile ha up -d --build
+docker compose up -d --build
 ```
 
-Перегляд логів обох інстансів для перевірки `ShedLock`:
-```powershell
-docker compose logs -f helpdesk-system helpdesk-system-2
-```
-У логах запис `[ShedLock] Instance '...' checked active tickets...` з’являтиметься лише на одному інстансі за цикл.
-
-Перевірка стану блокування в БД:
-```powershell
-docker compose exec helpdesk-postgres psql -U helpdesk_user -d helpdesk_db -c "SELECT * FROM shedlock;"
+Приклад CSV-файлу (`categories.csv`):
+```csv
+name,description
+Cloud,Хмарні сервіси та інфраструктура
+Мережа,"Проблеми з мережею, VPN та Wi-Fi"
+,Порожня назва буде пропущена і залогована
+НекоректнийРядокБезКоми
 ```
 
-### 3. Перевірка `Idempotency-Key` і `Resilience4j`
-- Повторний `POST /api/tickets` з тим самим `Authorization: Bearer <TOKEN>` і `Idempotency-Key: <KEY>` повертає ту саму збережену відповідь без створення дубліката в таблиці `ticket`.
-- Зупинка `user-service` (`docker compose stop user-service`) під час звернень до `/api/tickets` демонструє в логах спроби `Retry`, перехід `CircuitBreaker` у `OPEN`, відповіді `503` із повідомленням про розімкнений вимикач (та відсутність збереження `5xx` у `idempotency_record`), а після запуску `docker compose start user-service` — автоматичне відновлення через `HALF_OPEN` до `CLOSED`.
+1. **Запуск імпорту (`ADMIN` JWT-токен):**
+```powershell
+curl.exe -i -X POST "http://localhost:8081/api/imports/categories" `
+  -H "Authorization: Bearer $ADMIN_TOKEN" `
+  -F "file=@categories.csv"
+```
+Очікувана відповідь: **`202 Accepted`** з `executionId`.
+
+2. **Перевірка статусу та лічильників:**
+```powershell
+curl.exe -s "http://localhost:8081/api/imports/categories/1" `
+  -H "Authorization: Bearer $ADMIN_TOKEN"
+```
+У відповіді відобразяться `readCount`, `writeCount`, `filterCount` та `skipCount`.
+
+3. **Перевірка повторного імпорту (`409 Conflict` і `force=true`):**
+- Повторний запит без `force=true` поверне **`409 Conflict`**.
+- Запит з `?force=true` запустить імпорт повторно (`202 Accepted`), а незмінені рядки будуть відфільтровані (`filterCount`).
+
+4. **Перевірка історії Envers та DB-тригерів:**
+```powershell
+curl.exe -s "http://localhost:8081/api/categories/1/history" -H "Authorization: Bearer $ADMIN_TOKEN"
+curl.exe -s "http://localhost:8081/api/tickets/1/history" -H "Authorization: Bearer $ADMIN_TOKEN"
+curl.exe -s "http://localhost:8081/api/db-versions/category/1" -H "Authorization: Bearer $ADMIN_TOKEN"
+```
+У записах історії для змін, зроблених імпортом, у полі `revisionAuthor` / `createdBy` / `updatedBy` буде вказано **`batch-import`**.

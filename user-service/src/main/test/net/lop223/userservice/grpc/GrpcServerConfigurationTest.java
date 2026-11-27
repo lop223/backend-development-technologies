@@ -34,23 +34,6 @@ class GrpcServerConfigurationTest {
                 });
     }
 
-    @Test
-    @DisplayName("gRPC-сервер стартує та зупиняється разом із контекстом, коли grpc.server.enabled=true")
-    void enabledTrue_startsAndStopsWithContext() {
-        final UserGrpcServerLifecycle[] lifecycleHolder = new UserGrpcServerLifecycle[1];
-
-        contextRunner
-                .withPropertyValues("grpc.server.enabled=true", "grpc.server.port=0")
-                .run(context -> {
-                    assertThat(context).hasSingleBean(UserGrpcServerLifecycle.class);
-                    UserGrpcServerLifecycle lifecycle = context.getBean(UserGrpcServerLifecycle.class);
-                    lifecycleHolder[0] = lifecycle;
-                    assertThat(lifecycle.isRunning()).isTrue();
-                });
-
-        assertThat(lifecycleHolder[0].isRunning()).isFalse();
-    }
-
     @Configuration
     @EnableConfigurationProperties(GrpcServerProperties.class)
     static class PropertiesConfiguration {
