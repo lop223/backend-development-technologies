@@ -6,14 +6,17 @@ import net.lop223.helpdesksystem.dto.response.TicketResponse;
 import net.lop223.helpdesksystem.entity.Category;
 import net.lop223.helpdesksystem.entity.Ticket;
 import net.lop223.helpdesksystem.mapper.TicketMapper;
+import net.lop223.helpdesksystem.messaging.TicketEventPublisher;
 import net.lop223.helpdesksystem.repository.CategoryRepository;
 import net.lop223.helpdesksystem.repository.TicketRepository;
-import net.lop223.helpdesksystem.messaging.TicketEventPublisher;
+import net.lop223.helpdesksystem.service.userclient.UserReference;
+import net.lop223.helpdesksystem.service.userclient.port.UserByIdLookup;
+import net.lop223.helpdesksystem.service.userclient.port.UserByUsernameLookup;
 import net.lop223.helpdesksystem.utils.enums.TicketPriority;
 import net.lop223.helpdesksystem.utils.enums.TicketStatus;
 import net.lop223.helpdesksystem.utils.exception.ResourceNotFoundException;
-import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -28,7 +31,6 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.*;
-import static org.mockito.Mockito.lenient;
 
 @ExtendWith(MockitoExtension.class)
 class TicketServiceImplTest {
@@ -40,7 +42,10 @@ class TicketServiceImplTest {
     private CategoryRepository categoryRepository;
 
     @Mock
-    private UserServiceClient userServiceClient;
+    private UserByIdLookup userByIdLookup;
+
+    @Mock
+    private UserByUsernameLookup userByUsernameLookup;
 
     @Mock
     private TicketMapper ticketMapper;
@@ -69,11 +74,11 @@ class TicketServiceImplTest {
     }
 
     @BeforeEach
-    void setUpUserClient() {
-        lenient().when(userServiceClient.getById(anyLong()))
+    void setUpUserLookups() {
+        lenient().when(userByIdLookup.getById(anyLong()))
                 .thenAnswer(invocation -> {
                     Long id = invocation.getArgument(0);
-                    return new UserServiceClient.UserReference(id, "user-" + id);
+                    return new UserReference(id, "user-" + id);
                 });
     }
 
@@ -156,10 +161,10 @@ class TicketServiceImplTest {
         Ticket saved = ticket(100L);
         TicketResponse expected = response(100L);
         when(categoryRepository.findById(5L)).thenReturn(Optional.of(category));
-        when(userServiceClient.getByUsername("john"))
-                .thenReturn(new UserServiceClient.UserReference(1L, "john"));
-        when(userServiceClient.getById(9L))
-                .thenReturn(new UserServiceClient.UserReference(9L, "agent"));
+        when(userByUsernameLookup.getByUsername("john"))
+                .thenReturn(new UserReference(1L, "john"));
+        when(userByIdLookup.getById(9L))
+                .thenReturn(new UserReference(9L, "agent"));
         when(ticketRepository.save(any(Ticket.class))).thenReturn(saved);
         when(ticketMapper.toResponse(saved)).thenReturn(expected);
         TicketResponse result = ticketService.create(request, "john");
@@ -183,8 +188,8 @@ class TicketServiceImplTest {
     void create_withoutAssignee_savesTicketWithNullAssignee() {
         TicketRequest request = request(5L, null);
         when(categoryRepository.findById(5L)).thenReturn(Optional.of(category(5L)));
-        when(userServiceClient.getByUsername("john"))
-                .thenReturn(new UserServiceClient.UserReference(1L, "john"));
+        when(userByUsernameLookup.getByUsername("john"))
+                .thenReturn(new UserReference(1L, "john"));
         when(ticketRepository.save(any(Ticket.class))).thenAnswer(inv -> inv.getArgument(0));
         when(ticketMapper.toResponse(any(Ticket.class))).thenReturn(response(0L));
         TicketResponse result = ticketService.create(request, "john");
@@ -193,7 +198,7 @@ class TicketServiceImplTest {
         ArgumentCaptor<Ticket> captor = ArgumentCaptor.forClass(Ticket.class);
         verify(ticketRepository).save(captor.capture());
         assertNull(captor.getValue().getAssignedToId());
-        verify(userServiceClient, never()).getById(9L);
+        verify(userByIdLookup, never()).getById(9L);
         verify(ticketEventPublisher).publishAfterCommit(any());
     }
 
@@ -209,7 +214,7 @@ class TicketServiceImplTest {
         );
 
         assertEquals("Category not found with id: 404", ex.getMessage());
-        verifyNoInteractions(userServiceClient, ticketRepository, ticketMapper);
+        verifyNoInteractions(userByIdLookup, userByUsernameLookup, ticketRepository, ticketMapper);
     }
 
     @Test
@@ -217,7 +222,7 @@ class TicketServiceImplTest {
     void create_missingCreator_throwsResourceNotFoundException() {
         TicketRequest request = request(5L, null);
         when(categoryRepository.findById(5L)).thenReturn(Optional.of(category(5L)));
-        when(userServiceClient.getByUsername("unknown"))
+        when(userByUsernameLookup.getByUsername("unknown"))
                 .thenThrow(new ResourceNotFoundException("User not found: unknown"));
 
         ResourceNotFoundException ex = assertThrows(
@@ -234,7 +239,7 @@ class TicketServiceImplTest {
     void create_nullCreatorUsername_throwsResourceNotFoundException() {
         TicketRequest request = request(5L, null);
         when(categoryRepository.findById(5L)).thenReturn(Optional.of(category(5L)));
-        when(userServiceClient.getByUsername(null))
+        when(userByUsernameLookup.getByUsername(null))
                 .thenThrow(new ResourceNotFoundException("User not found: null"));
 
         ResourceNotFoundException ex = assertThrows(
@@ -251,9 +256,9 @@ class TicketServiceImplTest {
     void create_missingAssignee_throwsResourceNotFoundException() {
         TicketRequest request = request(5L, 13L);
         when(categoryRepository.findById(5L)).thenReturn(Optional.of(category(5L)));
-        when(userServiceClient.getByUsername("john"))
-                .thenReturn(new UserServiceClient.UserReference(1L, "john"));
-        when(userServiceClient.getById(13L))
+        when(userByUsernameLookup.getByUsername("john"))
+                .thenReturn(new UserReference(1L, "john"));
+        when(userByIdLookup.getById(13L))
                 .thenThrow(new ResourceNotFoundException("User not found: 13"));
 
         ResourceNotFoundException ex = assertThrows(
@@ -274,8 +279,8 @@ class TicketServiceImplTest {
         TicketResponse expected = response(20L);
         when(ticketRepository.findById(20L)).thenReturn(Optional.of(existing));
         when(categoryRepository.findById(6L)).thenReturn(Optional.of(newCategory));
-        when(userServiceClient.getById(9L))
-                .thenReturn(new UserServiceClient.UserReference(9L, "agent2"));
+        when(userByIdLookup.getById(9L))
+                .thenReturn(new UserReference(9L, "agent2"));
         when(ticketRepository.save(existing)).thenReturn(existing);
         when(ticketMapper.toResponse(existing)).thenReturn(expected);
 
@@ -310,7 +315,7 @@ class TicketServiceImplTest {
         ArgumentCaptor<Ticket> captor = ArgumentCaptor.forClass(Ticket.class);
         verify(ticketRepository).save(captor.capture());
         assertNull(captor.getValue().getAssignedToId());
-        verify(userServiceClient, never()).getById(2L);
+        verify(userByIdLookup, never()).getById(2L);
     }
 
     @Test
@@ -326,7 +331,7 @@ class TicketServiceImplTest {
 
         assertEquals("Ticket not found with id: 55", ex.getMessage());
         verify(ticketRepository, never()).save(any());
-        verifyNoInteractions(categoryRepository, userServiceClient, ticketMapper);
+        verifyNoInteractions(categoryRepository, userByIdLookup, userByUsernameLookup, ticketMapper);
     }
 
     @Test
@@ -354,7 +359,7 @@ class TicketServiceImplTest {
         TicketRequest request = request(1L, 31L);
         when(ticketRepository.findById(23L)).thenReturn(Optional.of(existing));
         when(categoryRepository.findById(1L)).thenReturn(Optional.of(category(1L)));
-        when(userServiceClient.getById(31L))
+        when(userByIdLookup.getById(31L))
                 .thenThrow(new ResourceNotFoundException("User not found: 31"));
 
         ResourceNotFoundException ex = assertThrows(

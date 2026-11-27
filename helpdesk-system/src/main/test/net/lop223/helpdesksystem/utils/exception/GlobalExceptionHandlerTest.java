@@ -116,4 +116,20 @@ class GlobalExceptionHandlerTest {
         assertEquals("Forbidden", body.get("error"));
         assertEquals("Access denied: insufficient permissions", body.get("message"));
     }
+
+    @Test
+    @DisplayName("handleServiceUnavailable: повертає 503 з повідомленням винятку")
+    void handleServiceUnavailable_remoteDown_returnsServiceUnavailableBody() {
+        RemoteServiceUnavailableException ex =
+                new RemoteServiceUnavailableException("User service is unavailable");
+
+        ResponseEntity<Object> response = handler.handleServiceUnavailable(ex);
+
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, response.getStatusCode());
+        Map<String, Object> body = body(response);
+        assertEquals(503, body.get("status"));
+        assertEquals("Service Unavailable", body.get("error"));
+        assertEquals("User service is unavailable", body.get("message"));
+        assertInstanceOf(LocalDateTime.class, body.get("timestamp"));
+    }
 }

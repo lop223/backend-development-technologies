@@ -1,4 +1,3 @@
-
 package net.lop223.helpdesksystem.service.impl;
 
 import net.lop223.helpdesksystem.dto.request.TicketRequest;
@@ -6,9 +5,12 @@ import net.lop223.helpdesksystem.dto.response.TicketResponse;
 import net.lop223.helpdesksystem.entity.Category;
 import net.lop223.helpdesksystem.entity.Ticket;
 import net.lop223.helpdesksystem.mapper.TicketMapper;
+import net.lop223.helpdesksystem.messaging.TicketEventPublisher;
 import net.lop223.helpdesksystem.repository.CategoryRepository;
 import net.lop223.helpdesksystem.repository.TicketRepository;
-import net.lop223.helpdesksystem.messaging.TicketEventPublisher;
+import net.lop223.helpdesksystem.service.userclient.UserReference;
+import net.lop223.helpdesksystem.service.userclient.port.UserByIdLookup;
+import net.lop223.helpdesksystem.service.userclient.port.UserByUsernameLookup;
 import net.lop223.helpdesksystem.utils.enums.TicketPriority;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -16,7 +18,6 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -32,7 +33,10 @@ class TicketServiceAsyncDispatchTest {
     private CategoryRepository categoryRepository;
 
     @Mock
-    private UserServiceClient userServiceClient;
+    private UserByIdLookup userByIdLookup;
+
+    @Mock
+    private UserByUsernameLookup userByUsernameLookup;
 
     @Mock
     private TicketMapper ticketMapper;
@@ -44,7 +48,7 @@ class TicketServiceAsyncDispatchTest {
     private TicketServiceImpl ticketService;
 
     @Test
-    @DisplayName("Створює заявку та запускає фонову обробку, не очікуючи її завершення")
+    @DisplayName("Створює заявку та запускає публікацію події після commit")
     void create_dispatchesAsyncWorkAndReturnsTicketImmediately() {
         Category category = Category.builder()
                 .id(5L)
@@ -62,10 +66,10 @@ class TicketServiceAsyncDispatchTest {
         expectedResponse.setId(42L);
 
         when(categoryRepository.findById(5L)).thenReturn(java.util.Optional.of(category));
-        when(userServiceClient.getByUsername("user1"))
-                .thenReturn(new UserServiceClient.UserReference(1L, "user1"));
-        when(userServiceClient.getById(1L))
-                .thenReturn(new UserServiceClient.UserReference(1L, "user1"));
+        when(userByUsernameLookup.getByUsername("user1"))
+                .thenReturn(new UserReference(1L, "user1"));
+        when(userByIdLookup.getById(1L))
+                .thenReturn(new UserReference(1L, "user1"));
         when(ticketRepository.save(any(Ticket.class))).thenReturn(savedTicket);
         when(ticketMapper.toResponse(savedTicket)).thenReturn(expectedResponse);
         TicketResponse result = ticketService.create(request, "user1");

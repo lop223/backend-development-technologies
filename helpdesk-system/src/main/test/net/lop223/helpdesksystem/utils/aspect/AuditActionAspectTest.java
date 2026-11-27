@@ -1,7 +1,8 @@
 package net.lop223.helpdesksystem.utils.aspect;
 
-import net.lop223.helpdesksystem.utils.annotation.AuditAction;
 import net.lop223.helpdesksystem.service.AuditLogService;
+import net.lop223.helpdesksystem.service.userclient.UserReference;
+import net.lop223.helpdesksystem.utils.annotation.AuditAction;
 import org.aspectj.lang.JoinPoint;
 import org.aspectj.lang.Signature;
 import org.junit.jupiter.api.DisplayName;
@@ -58,8 +59,7 @@ class AuditActionAspectTest {
     }
 
     private static Stream<Arguments> provideAuditScenarios() {
-        UserServiceClient.UserReference userReference =
-                new UserServiceClient.UserReference(42L, "user");
+        UserReference userReference = new UserReference(42L, "user");
 
         return Stream.of(
                 Arguments.of("USER_CREATED", "create", userReference, 42L),

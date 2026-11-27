@@ -127,6 +127,13 @@
             <groupId>io.grpc</groupId>
             <artifactId>grpc-netty-shaded</artifactId>
         </dependency>
+
+        <dependency>
+            <groupId>io.grpc</groupId>
+            <artifactId>grpc-inprocess</artifactId>
+            <version>1.68.1</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>

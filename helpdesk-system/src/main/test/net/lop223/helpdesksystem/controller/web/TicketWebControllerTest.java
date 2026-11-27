@@ -6,6 +6,8 @@ import net.lop223.helpdesksystem.dto.response.CategoryResponse;
 import net.lop223.helpdesksystem.dto.response.TicketResponse;
 import net.lop223.helpdesksystem.service.CategoryService;
 import net.lop223.helpdesksystem.service.TicketService;
+import net.lop223.helpdesksystem.service.userclient.UserReference;
+import net.lop223.helpdesksystem.service.userclient.port.UsersDirectoryLookup;
 import net.lop223.helpdesksystem.utils.enums.TicketStatus;
 import net.lop223.helpdesksystem.utils.exception.ResourceNotFoundException;
 import org.junit.jupiter.api.DisplayName;
@@ -33,7 +35,7 @@ class TicketWebControllerTest {
     private CategoryService categoryService;
 
     @Mock
-    private UserServiceClient userServiceClient;
+    private UsersDirectoryLookup usersDirectoryLookup;
 
     @InjectMocks
     private TicketWebController ticketWebController;
@@ -57,10 +59,9 @@ class TicketWebControllerTest {
     void newForm_always_populatesModelWithLookups() {
         Model model = new ExtendedModelMap();
         List<CategoryResponse> categories = List.of(new CategoryResponse());
-        List<UserServiceClient.UserReference> users =
-                List.of(new UserServiceClient.UserReference(1L, "john"));
+        List<UserReference> users = List.of(new UserReference(1L, "john"));
         when(categoryService.getAll()).thenReturn(categories);
-        when(userServiceClient.getAll()).thenReturn(users);
+        when(usersDirectoryLookup.getAll()).thenReturn(users);
 
         String view = ticketWebController.newForm(model);
 
@@ -82,8 +83,8 @@ class TicketWebControllerTest {
         ticket.setAssignedToId(1L);
         when(ticketService.getById(5L)).thenReturn(ticket);
         when(categoryService.getAll()).thenReturn(List.of(new CategoryResponse()));
-        when(userServiceClient.getAll())
-                .thenReturn(List.of(new UserServiceClient.UserReference(1L, "agent1")));
+        when(usersDirectoryLookup.getAll())
+                .thenReturn(List.of(new UserReference(1L, "agent1")));
 
         String view = ticketWebController.editForm(5L, model);
         TicketRequest request = (TicketRequest) model.getAttribute("ticketRequest");
