@@ -5,6 +5,11 @@ internal:
   api:
     token: ${USER_SERVICE_API_TOKEN}
 
+grpc:
+  server:
+    enabled: ${USER_GRPC_SERVER_ENABLED:false}
+    port: ${USER_GRPC_SERVER_PORT:9092}
+
 spring:
   application:
     name: user-service
