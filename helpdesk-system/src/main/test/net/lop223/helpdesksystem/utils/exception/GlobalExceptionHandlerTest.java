@@ -132,4 +132,24 @@ class GlobalExceptionHandlerTest {
         assertEquals("User service is unavailable", body.get("message"));
         assertInstanceOf(LocalDateTime.class, body.get("timestamp"));
     }
+
+    @Test
+    @DisplayName("handleCircuitOpen: повертає 503 з поясненням розімкненого Circuit Breaker")
+    void handleCircuitOpen_circuitOpen_returnsServiceUnavailableBody() {
+        UserServiceCircuitOpenException ex = new UserServiceCircuitOpenException(
+                "User service circuit breaker is OPEN; call rejected without contacting user-service"
+        );
+
+        ResponseEntity<Object> response = handler.handleCircuitOpen(ex);
+
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, response.getStatusCode());
+        Map<String, Object> body = body(response);
+        assertEquals(503, body.get("status"));
+        assertEquals("Service Unavailable", body.get("error"));
+        assertEquals(
+                "User service circuit breaker is OPEN; call rejected without contacting user-service",
+                body.get("message")
+        );
+        assertInstanceOf(LocalDateTime.class, body.get("timestamp"));
+    }
 }
