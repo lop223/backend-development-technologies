@@ -49,6 +49,11 @@ spring:
           issuer-uri: ${KEYCLOAK_ISSUER_URI:http://localhost:8080/realms/helpdesk-realm}
           jwk-set-uri: ${KEYCLOAK_JWK_SET_URI:http://localhost:8080/realms/helpdesk-realm/protocol/openid-connect/certs}
 
+  batch:
+    jdbc:
+      initialize-schema: never
+      enabled: false
+
   quartz:
     job-store-type: jdbc
     jdbc:
@@ -130,3 +135,11 @@ app:
     heartbeat-fixed-delay: ${APP_SCHEDULING_HEARTBEAT_DELAY:PT15S}
     lock-at-most-for: ${APP_SCHEDULING_LOCK_AT_MOST:PT30S}
     lock-at-least-for: ${APP_SCHEDULING_LOCK_AT_LEAST:PT10S}
+
+  batch:
+    category-import:
+      chunk-size: ${CATEGORY_IMPORT_CHUNK_SIZE:5}
+      skip-limit: ${CATEGORY_IMPORT_SKIP_LIMIT:10}
+      .storage-dir=${CATEGORY_IMPORT_STORAGE_DIR:${java:
+        io:
+          tmpdir}/helpdesk-imports}:

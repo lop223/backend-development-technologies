@@ -21,3 +21,5 @@ databaseChangeLog:
       file: db/changelog/changes/010-add-audit-columns.yaml
   - include:
       file: db/changelog/changes/011-create-envers-tables.yaml
+  - include:
+      file: db/changelog/changes/012-add-audit-columns-to-envers-tables.yaml
