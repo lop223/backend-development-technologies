@@ -167,8 +167,53 @@ services:
       KEYCLOAK_AUTHORIZATION_URI: http://localhost:8080/realms/helpdesk-realm/protocol/openid-connect/auth
       KEYCLOAK_TOKEN_URI: http://keycloak:8080/realms/helpdesk-realm/protocol/openid-connect/token
       KEYCLOAK_USER_INFO_URI: http://keycloak:8080/realms/helpdesk-realm/protocol/openid-connect/userinfo
+      APP_INSTANCE_ID: helpdesk-system-1
     ports:
       - "127.0.0.1:8081:8081"
+    depends_on:
+      helpdesk-postgres:
+        condition: service_healthy
+      user-service:
+        condition: service_started
+      notification-service:
+        condition: service_started
+      rabbitmq:
+        condition: service_healthy
+      keycloak-provision:
+        condition: service_completed_successfully
+
+  helpdesk-system-2:
+    profiles: ["ha"]
+    build:
+      context: .
+      dockerfile: helpdesk-system/Dockerfile
+    environment:
+      SERVER_PORT: 8084
+      APP_INSTANCE_ID: helpdesk-system-2
+      SPRING_DATASOURCE_URL: jdbc:postgresql://helpdesk-postgres:5432/helpdesk_db
+      SPRING_DATASOURCE_USERNAME: ${HELPDESK_DB_USERNAME:-helpdesk_user}
+      SPRING_DATASOURCE_PASSWORD: ${HELPDESK_DB_PASSWORD:?Set HELPDESK_DB_PASSWORD in .env}
+      SERVICES_USER_BASE_URL: http://user-service:8082
+      SERVICES_USER_API_TOKEN: ${USER_SERVICE_API_TOKEN:?Set USER_SERVICE_API_TOKEN in .env}
+      USER_SERVICE_TRANSPORT: ${USER_SERVICE_TRANSPORT:-http}
+      USER_SERVICE_HTTP_CONNECT_TIMEOUT: ${USER_SERVICE_HTTP_CONNECT_TIMEOUT:-2s}
+      USER_SERVICE_HTTP_READ_TIMEOUT: ${USER_SERVICE_HTTP_READ_TIMEOUT:-4s}
+      USER_SERVICE_GRPC_HOST: ${USER_SERVICE_GRPC_HOST:-user-service}
+      USER_SERVICE_GRPC_PORT: ${USER_SERVICE_GRPC_PORT:-9092}
+      USER_SERVICE_GRPC_DEADLINE: ${USER_SERVICE_GRPC_DEADLINE:-3s}
+      SERVICES_NOTIFICATION_BASE_URL: http://notification-service:8083
+      SERVICES_NOTIFICATION_API_TOKEN: ${NOTIFICATION_API_TOKEN:?Set NOTIFICATION_API_TOKEN in .env}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USERNAME: ${RABBITMQ_USERNAME:-helpdesk}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}
+      KEYCLOAK_ISSUER_URI: http://localhost:8080/realms/helpdesk-realm
+      KEYCLOAK_JWK_SET_URI: http://keycloak:8080/realms/helpdesk-realm/protocol/openid-connect/certs
+      KEYCLOAK_AUTHORIZATION_URI: http://localhost:8080/realms/helpdesk-realm/protocol/openid-connect/auth
+      KEYCLOAK_TOKEN_URI: http://keycloak:8080/realms/helpdesk-realm/protocol/openid-connect/token
+      KEYCLOAK_USER_INFO_URI: http://keycloak:8080/realms/helpdesk-realm/protocol/openid-connect/userinfo
+    ports:
+      - "127.0.0.1:8084:8084"
     depends_on:
       helpdesk-postgres:
         condition: service_healthy

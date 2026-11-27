@@ -15,3 +15,5 @@ databaseChangeLog:
       file: db/changelog/changes/007-drop-local-app-user.yaml
   - include:
       file: db/changelog/changes/008-create-idempotency-record-table.yaml
+  - include:
+      file: db/changelog/changes/009-create-shedlock-table.yaml
